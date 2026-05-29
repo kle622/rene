@@ -39,9 +39,10 @@
     "test": "node test/smoke.mjs"
   },
   "dependencies": {
-    "react": "^18.3.1",
+    "react": ">=18",
     "react-reconciler": "^0.29.2",
-    "string-width": "^7.2.0"
+    "string-width": "^7.2.0",
+    "yoga-layout": "^3.2.1"
   },
   "peerDependencies": {
     "react": ">=18"
