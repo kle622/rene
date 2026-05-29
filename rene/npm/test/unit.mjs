@@ -157,6 +157,15 @@ test("parseInput passes through printable and flags shift", () => {
   assert.strictEqual(parseInput("A").key.shift, true);
 });
 
+test("parseInput does not leak raw escapes for nav/function keys", () => {
+  // Home / End / Insert / F-keys are control keys: no printable input.
+  assert.strictEqual(parseInput(`${ESC}[H`).input, ""); // Home
+  assert.strictEqual(parseInput(`${ESC}[F`).input, ""); // End
+  assert.strictEqual(parseInput(`${ESC}[2~`).input, ""); // Insert
+  assert.strictEqual(parseInput(`${ESC}OP`).input, ""); // F1
+  assert.strictEqual(parseInput(`${ESC}[15~`).input, ""); // F5
+});
+
 // --- measureElement reflects computed layout after a render ---
 
 test("measureElement returns computed box dimensions", () => {

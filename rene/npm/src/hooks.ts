@@ -116,6 +116,13 @@ export function parseInput(raw: string): { input: string; key: Key } {
     input = raw.slice(1);
   }
 
+  // Unrecognized CSI/SS3 sequences — Home/End/Insert, F-keys, etc. — are
+  // control keys, not printable text. Ink's `Key` has no field for them, so we
+  // clear `input` rather than leak the raw escape into the handler.
+  if (input === raw && (raw.startsWith(`${ESC}[`) || raw.startsWith(`${ESC}O`))) {
+    input = "";
+  }
+
   if (/^[A-Z]$/.test(input)) {
     key.shift = true;
   }
