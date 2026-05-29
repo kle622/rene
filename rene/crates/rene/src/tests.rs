@@ -193,6 +193,35 @@ fn diff_clears_shrunk_rows() {
 }
 
 #[test]
+fn sgr_in_content_styles_cells() {
+    let mut r = Renderer::new(20, 2, plain());
+    r.append("\x1b[31mhi\x1b[0m\n");
+    let screen = r.screen();
+    assert_eq!(screen[0][0].text, "h");
+    assert_eq!(screen[0][0].style.fg, style::Color::Ansi(1));
+    assert_eq!(screen[0][1].style.fg, style::Color::Ansi(1));
+    // the escape sequences themselves occupy no cells
+    assert_eq!(screen[0][2].text, "");
+}
+
+#[test]
+fn sgr_is_emitted_on_flush() {
+    let mut r = Renderer::new(20, 2, plain());
+    r.append("\x1b[1;32mok\x1b[0m\n");
+    let bytes = String::from_utf8(r.flush()).unwrap();
+    // bold green set, text, then reset
+    assert!(bytes.contains("\x1b[0;1;32mok"), "got {bytes:?}");
+}
+
+#[test]
+fn unstyled_content_emits_no_sgr() {
+    let mut r = Renderer::new(20, 2, plain());
+    r.append("plain\n");
+    let bytes = String::from_utf8(r.flush()).unwrap();
+    assert!(!bytes.contains("\x1b[0"), "no SGR for unstyled content: {bytes:?}");
+}
+
+#[test]
 fn wide_chars_compose_in_screen() {
     let mut r = Renderer::new(10, 2, plain());
     r.append("a中b\n");

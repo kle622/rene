@@ -17,6 +17,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::glyph::{Glyph, GlyphPool};
 use crate::grid::Cell;
+use crate::sgr;
 use crate::style::Style;
 
 /// Display width of a grapheme cluster, clamped to terminal reality.
@@ -76,20 +77,87 @@ pub fn layout_line(line: &str, width: usize, style: Style, pool: &mut GlyphPool)
     }
     let mut rows: Vec<Vec<Cell>> = Vec::new();
     let mut cur: Vec<Cell> = Vec::new();
-    for cluster in line.graphemes(true) {
-        let w = cluster_width(cluster);
-        if w == 0 {
-            fold_zero_width(&mut cur, cluster, pool);
+    let mut cur_style = style;
+
+    // Scan the line, splitting embedded SGR escape sequences (`ESC [ ... m`)
+    // out of the text so they change the active style instead of becoming
+    // visible cells. Other CSI sequences are skipped (consumed, no effect).
+    let chars: Vec<char> = line.chars().collect();
+    let mut run = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\u{1b}' && chars.get(i + 1) == Some(&'[') {
+            if !run.is_empty() {
+                lay_run(&run, width, cur_style, pool, &mut rows, &mut cur);
+                run.clear();
+            }
+            i += 2;
+            let mut params: Vec<u16> = Vec::new();
+            let mut num: u32 = 0;
+            let mut has_digit = false;
+            while i < chars.len() {
+                let d = chars[i];
+                if d.is_ascii_digit() {
+                    num = num.saturating_mul(10).saturating_add(d as u32 - '0' as u32);
+                    has_digit = true;
+                    i += 1;
+                } else if d == ';' {
+                    params.push(num.min(u16::MAX as u32) as u16);
+                    num = 0;
+                    has_digit = false;
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let final_char = chars.get(i).copied();
+            if final_char == Some('m') {
+                if has_digit || !params.is_empty() {
+                    params.push(num.min(u16::MAX as u32) as u16);
+                } else {
+                    params.push(0); // `ESC[m` == `ESC[0m`
+                }
+                sgr::apply_params(&params, &mut cur_style);
+            }
+            if final_char.is_some() {
+                i += 1; // consume the final byte
+            }
             continue;
         }
-        // A wide cluster occupies `w` columns; wrap if it would overflow.
+        run.push(c);
+        i += 1;
+    }
+    if !run.is_empty() {
+        lay_run(&run, width, cur_style, pool, &mut rows, &mut cur);
+    }
+
+    rows.push(cur);
+    rows
+}
+
+/// Lay a plain (escape-free) run of text in a single style into `cur`/`rows`,
+/// wrapping at `width`.
+fn lay_run(
+    run: &str,
+    width: usize,
+    style: Style,
+    pool: &mut GlyphPool,
+    rows: &mut Vec<Vec<Cell>>,
+    cur: &mut Vec<Cell>,
+) {
+    for cluster in run.graphemes(true) {
+        let w = cluster_width(cluster);
+        if w == 0 {
+            fold_zero_width(cur, cluster, pool);
+            continue;
+        }
         if cur.len() + w as usize > width {
-            rows.push(std::mem::take(&mut cur));
+            rows.push(std::mem::take(cur));
         }
         let glyph = glyph_for(cluster, pool);
         cur.push(Cell { glyph, style, width: w });
         if w == 2 {
-            // Trailing column the wide glyph also covers.
             cur.push(Cell {
                 glyph: Glyph::Continuation,
                 style,
@@ -97,8 +165,6 @@ pub fn layout_line(line: &str, width: usize, style: Style, pool: &mut GlyphPool)
             });
         }
     }
-    rows.push(cur);
-    rows
 }
 
 /// Lay multi-line text into rows, splitting on `\n` into logical lines first.
@@ -136,7 +202,26 @@ pub fn emit_glyph(glyph: Glyph, pool: &GlyphPool, out: &mut Vec<u8>) {
     }
 }
 
-/// Append a row's visible text to `out`, resolving glyphs via `pool`.
+/// Emit a run of cells with SGR styling: a self-contained style sequence is
+/// written whenever the cell style changes, and a reset is emitted at the end
+/// if the run left a non-default style active. Blanks become spaces and
+/// wide-glyph continuations emit nothing.
+pub fn emit_cells(cells: &[Cell], pool: &GlyphPool, out: &mut Vec<u8>) {
+    let mut current = Style::new();
+    for cell in cells {
+        if cell.style != current {
+            sgr::write_set(cell.style, out);
+            current = cell.style;
+        }
+        emit_glyph(cell.glyph, pool, out);
+    }
+    if !current.is_default() {
+        sgr::write_reset(out);
+    }
+}
+
+/// Append a row's visible text (with styling) to `out`, resolving glyphs via
+/// `pool`.
 ///
 /// Trailing blank cells are not written (a cleared region already shows blank),
 /// interior blanks become spaces, and continuation columns of wide glyphs are
@@ -146,9 +231,7 @@ pub fn render_row_text(row: &[Cell], pool: &GlyphPool, out: &mut Vec<u8>) {
     let Some(end) = last_visible else {
         return; // entirely blank row
     };
-    for cell in &row[..=end] {
-        emit_glyph(cell.glyph, pool, out);
-    }
+    emit_cells(&row[..=end], pool, out);
 }
 
 #[cfg(test)]

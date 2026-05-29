@@ -25,6 +25,7 @@ pub mod ansi;
 pub mod glyph;
 pub mod grid;
 pub mod layout;
+pub mod sgr;
 pub mod style;
 
 use std::collections::VecDeque;
@@ -502,8 +503,17 @@ fn diff_row(cur: &mut DiffCursor, r: usize, p: &[Cell], n: &[Cell], pool: &Glyph
     }
 
     cur.move_to(out, r, start);
+    let mut style = Style::new();
     for c in start..=end {
-        layout::emit_glyph(cell_at(n, c).glyph, pool, out);
+        let cell = cell_at(n, c);
+        if cell.style != style {
+            sgr::write_set(cell.style, out);
+            style = cell.style;
+        }
+        layout::emit_glyph(cell.glyph, pool, out);
+    }
+    if !style.is_default() {
+        sgr::write_reset(out);
     }
     cur.col = end + 1;
 }
