@@ -152,6 +152,24 @@ test("measureElement returns computed box dimensions", () => {
   assert.strictEqual(dims.height, 3);
 });
 
+test("Spacer pushes siblings apart in a row", () => {
+  const root = createNode("ink-root");
+  const row = createNode("ink-box");
+  row.style = { flexDirection: "row", width: 10 };
+  const a = createNode("ink-text");
+  appendChildNode(a, createTextNode("A"));
+  const spacer = createNode("ink-box");
+  spacer.style = { flexGrow: 1 };
+  const b = createNode("ink-text");
+  appendChildNode(b, createTextNode("B"));
+  appendChildNode(row, a);
+  appendChildNode(row, spacer);
+  appendChildNode(row, b);
+  appendChildNode(root, row);
+  const { output } = renderToOutput(root, 20);
+  assert.strictEqual(output.split("\n")[0], "A        B"); // A at col0, B at col9
+});
+
 test("Box borderStyle draws a border around inset content", () => {
   const root = createNode("ink-root");
   const box = createNode("ink-box");
