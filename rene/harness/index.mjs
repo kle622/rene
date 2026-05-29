@@ -382,6 +382,81 @@ async function inkParityCheck(cols, rows) {
   return { available: true, results };
 }
 
+// Drive a sequence of frames (an evolving app) through a renderer, snapshotting
+// the visible grid after each rerender. A persistent terminal accumulates state
+// across frames, so this exercises incremental updates (Rene's diff vs Ink's
+// full redraw) — both must converge to the same grid every frame.
+async function driveFramesToGrids(renderFn, buildFrame, n, cols, rows) {
+  const { stdout, chunks } = fakeStdoutFor(cols, rows);
+  const term = new Terminal(cols, rows);
+  let consumed = 0;
+  const grids = [];
+  const inst = renderFn(buildFrame(0), { stdout, patchConsole: false, exitOnCtrlC: false });
+  const snapshot = async () => {
+    await delay(70); // let Ink's throttled writer flush (Rene is synchronous)
+    if (chunks.length > consumed) {
+      term.write(chunks.slice(consumed).join(""));
+      consumed = chunks.length;
+    }
+    grids.push(term.rowTexts());
+  };
+  await snapshot();
+  for (let i = 1; i < n; i += 1) {
+    inst.rerender(buildFrame(i));
+    await snapshot();
+  }
+  try {
+    inst.unmount();
+  } catch {
+    /* ignore */
+  }
+  await delay(20);
+  return grids;
+}
+
+// Frame-over-frame parity: a stateful-looking app (content changes each frame)
+// driven through both renderers; every frame's visible grid must match.
+async function inkFrameParity(cols, rows) {
+  let ink, React;
+  try {
+    ink = await import("ink");
+    React = (await import("react")).default;
+  } catch {
+    return { available: false };
+  }
+  const h = React.createElement;
+  const N = 6;
+  const buildFrame = (comps) => (i) =>
+    h(
+      comps.Box,
+      { flexDirection: "column" },
+      h(comps.Text, null, `count: ${i}`),
+      h(comps.Text, { color: i % 2 ? "green" : "red" }, "*".repeat(i)),
+    );
+
+  try {
+    const inkGrids = await driveFramesToGrids((el, o) => ink.render(el, o), buildFrame(ink), N, cols, rows);
+    const reneGrids = await driveFramesToGrids((el, o) => reneApi.render(el, o), buildFrame(reneApi), N, cols, rows);
+    const frames = [];
+    for (let i = 0; i < N; i += 1) {
+      const a = inkGrids[i] ?? [];
+      const b = reneGrids[i] ?? [];
+      const limit = Math.max(a.length, b.length);
+      let match = true;
+      for (let r = 0; r < limit; r += 1) {
+        if ((a[r] ?? "") !== (b[r] ?? "")) {
+          match = false;
+          break;
+        }
+      }
+      frames.push({ frame: i, match, ink: a, rene: b });
+    }
+    return { available: true, frames };
+  } catch (err) {
+    return { available: true, error: err.message };
+  }
+}
+
 // --- main ---
 
 async function main() {
@@ -466,6 +541,23 @@ async function main() {
       }
     }
     console.log(`\n  ${matched}/${ink.results.length} scenes match Ink's visible result.`);
+
+    console.log("\n=== Ink parity over frames (same evolving app, diff every frame) ===\n");
+    const fp = await inkFrameParity(cols, rows);
+    if (fp.error) {
+      console.log(`  frame-parity errored (non-fatal): ${fp.error}`);
+    } else {
+      let fmatched = 0;
+      for (const f of fp.frames) {
+        if (f.match) fmatched += 1;
+        else {
+          console.log(`  frame ${f.frame} DIFF`);
+          console.log(`      ink : ${JSON.stringify(f.ink)}`);
+          console.log(`      rene: ${JSON.stringify(f.rene)}`);
+        }
+      }
+      console.log(`  ${fmatched}/${fp.frames.length} frames match Ink across a stateful sequence.`);
+    }
   }
 
   console.log("\nAll Rene self-consistency scenarios passed.\n");
