@@ -50,7 +50,7 @@ export function render(tree: ReactNode, options: RenderOptions = {}): Instance {
 
   let staticCount = 0;
   function performRender(): void {
-    const { staticLines, output } = renderToOutput(container.node);
+    const { staticLines, output } = renderToOutput(container.node, core.width);
     if (staticLines.length > staticCount) {
       const fresh = staticLines.slice(staticCount);
       core.append(fresh.join("\n") + "\n");

@@ -1,0 +1,321 @@
+/**
+ * Yoga flexbox layout. Builds a Yoga tree from the DOM (applying Box/Text
+ * styles), measures text via a Yoga measure function, computes the layout, and
+ * paints each text run into a positioned cell grid that serializes to terminal
+ * rows. This replaces the scaffold stacking layout: `<Box>` now honors
+ * flexDirection, sizing, flex grow/shrink, alignment, padding, margins, and
+ * gaps exactly as Yoga (and thus Ink) computes them.
+ *
+ * Styling (color/SGR) and borders are layered on in the styling/border steps;
+ * this step is correct geometry + text placement.
+ */
+import Yoga from "yoga-layout";
+import stringWidth from "string-width";
+import type { DOMElement, DOMNode } from "./dom.js";
+import type { Styles } from "./styles.js";
+import { squashText, widestLine, wrapText } from "./text.js";
+
+// Yoga node type is untyped here; the runtime API is what matters.
+type YogaNode = any;
+
+const SEGMENTER = new Intl.Segmenter("en", { granularity: "grapheme" });
+
+function alignValue(value: string): number {
+  switch (value) {
+    case "center":
+      return Yoga.ALIGN_CENTER;
+    case "flex-end":
+      return Yoga.ALIGN_FLEX_END;
+    case "stretch":
+      return Yoga.ALIGN_STRETCH;
+    case "auto":
+      return Yoga.ALIGN_AUTO;
+    default:
+      return Yoga.ALIGN_FLEX_START;
+  }
+}
+
+function justifyValue(value: string): number {
+  switch (value) {
+    case "center":
+      return Yoga.JUSTIFY_CENTER;
+    case "flex-end":
+      return Yoga.JUSTIFY_FLEX_END;
+    case "space-between":
+      return Yoga.JUSTIFY_SPACE_BETWEEN;
+    case "space-around":
+      return Yoga.JUSTIFY_SPACE_AROUND;
+    case "space-evenly":
+      return Yoga.JUSTIFY_SPACE_EVENLY;
+    default:
+      return Yoga.JUSTIFY_FLEX_START;
+  }
+}
+
+function applyDimension(set: (v: number) => void, setPercent: (v: number) => void, value: number | string | undefined): void {
+  if (typeof value === "number") {
+    set(value);
+  } else if (typeof value === "string" && value.endsWith("%")) {
+    setPercent(Number.parseFloat(value));
+  }
+}
+
+function applyEdges(
+  setEdge: (edge: number, value: number) => void,
+  all: number | undefined,
+  x: number | undefined,
+  y: number | undefined,
+  top: number | undefined,
+  bottom: number | undefined,
+  left: number | undefined,
+  right: number | undefined,
+): void {
+  if (all !== undefined) setEdge(Yoga.EDGE_ALL, all);
+  if (x !== undefined) setEdge(Yoga.EDGE_HORIZONTAL, x);
+  if (y !== undefined) setEdge(Yoga.EDGE_VERTICAL, y);
+  if (top !== undefined) setEdge(Yoga.EDGE_TOP, top);
+  if (bottom !== undefined) setEdge(Yoga.EDGE_BOTTOM, bottom);
+  if (left !== undefined) setEdge(Yoga.EDGE_LEFT, left);
+  if (right !== undefined) setEdge(Yoga.EDGE_RIGHT, right);
+}
+
+function applyStyle(yn: YogaNode, style: Styles): void {
+  switch (style.flexDirection) {
+    case "row":
+      yn.setFlexDirection(Yoga.FLEX_DIRECTION_ROW);
+      break;
+    case "row-reverse":
+      yn.setFlexDirection(Yoga.FLEX_DIRECTION_ROW_REVERSE);
+      break;
+    case "column-reverse":
+      yn.setFlexDirection(Yoga.FLEX_DIRECTION_COLUMN_REVERSE);
+      break;
+    case "column":
+      yn.setFlexDirection(Yoga.FLEX_DIRECTION_COLUMN);
+      break;
+    default:
+      break;
+  }
+  if (style.flexGrow !== undefined) yn.setFlexGrow(style.flexGrow);
+  if (style.flexShrink !== undefined) yn.setFlexShrink(style.flexShrink);
+  if (typeof style.flexBasis === "number") yn.setFlexBasis(style.flexBasis);
+  if (style.flexWrap === "wrap") yn.setFlexWrap(Yoga.WRAP_WRAP);
+  if (style.flexWrap === "wrap-reverse") yn.setFlexWrap(Yoga.WRAP_WRAP_REVERSE);
+  if (style.alignItems) yn.setAlignItems(alignValue(style.alignItems));
+  if (style.alignSelf) yn.setAlignSelf(alignValue(style.alignSelf));
+  if (style.justifyContent) yn.setJustifyContent(justifyValue(style.justifyContent));
+
+  applyDimension(
+    (v) => yn.setWidth(v),
+    (v) => yn.setWidthPercent(v),
+    style.width,
+  );
+  applyDimension(
+    (v) => yn.setHeight(v),
+    (v) => yn.setHeightPercent(v),
+    style.height,
+  );
+  applyDimension(
+    (v) => yn.setMinWidth(v),
+    (v) => yn.setMinWidthPercent(v),
+    style.minWidth,
+  );
+  applyDimension(
+    (v) => yn.setMinHeight(v),
+    (v) => yn.setMinHeightPercent(v),
+    style.minHeight,
+  );
+
+  applyEdges(
+    (e, v) => yn.setPadding(e, v),
+    style.padding,
+    style.paddingX,
+    style.paddingY,
+    style.paddingTop,
+    style.paddingBottom,
+    style.paddingLeft,
+    style.paddingRight,
+  );
+  applyEdges(
+    (e, v) => yn.setMargin(e, v),
+    style.margin,
+    style.marginX,
+    style.marginY,
+    style.marginTop,
+    style.marginBottom,
+    style.marginLeft,
+    style.marginRight,
+  );
+
+  if (style.gap !== undefined) yn.setGap(Yoga.GUTTER_ALL, style.gap);
+  if (style.rowGap !== undefined) yn.setGap(Yoga.GUTTER_ROW, style.rowGap);
+  if (style.columnGap !== undefined) yn.setGap(Yoga.GUTTER_COLUMN, style.columnGap);
+  if (style.display === "none") yn.setDisplay(Yoga.DISPLAY_NONE);
+}
+
+function isTextElement(node: DOMNode): boolean {
+  return node.nodeName === "ink-text" || node.nodeName === "ink-virtual-text";
+}
+
+/** Build a Yoga node for a DOM element (recursively), attaching it to the node. */
+function buildNode(node: DOMElement): YogaNode {
+  const yn = Yoga.Node.create();
+  applyStyle(yn, node.style);
+  node.yogaNode = yn;
+
+  if (isTextElement(node)) {
+    const wrapMode = node.style.wrap;
+    yn.setMeasureFunc((width: number, widthMode: number) => {
+      const text = squashText(node);
+      if (wrapMode && wrapMode !== "wrap") {
+        const w = widestLine(text);
+        const measured =
+          widthMode === Yoga.MEASURE_MODE_EXACTLY
+            ? width
+            : widthMode === Yoga.MEASURE_MODE_AT_MOST
+              ? Math.min(w, width)
+              : w;
+        return { width: measured, height: text.split("\n").length };
+      }
+      if (widthMode === Yoga.MEASURE_MODE_UNDEFINED || !Number.isFinite(width)) {
+        return { width: widestLine(text), height: text.split("\n").length };
+      }
+      const lines = wrapText(text, Math.max(1, Math.floor(width)));
+      const measuredWidth = lines.reduce((m, l) => Math.max(m, stringWidth(l)), 0);
+      return {
+        width: widthMode === Yoga.MEASURE_MODE_EXACTLY ? width : measuredWidth,
+        height: lines.length,
+      };
+    });
+    return yn;
+  }
+
+  let index = 0;
+  for (const child of node.childNodes) {
+    if (child.nodeName === "#text") {
+      continue; // loose text under a box is ignored (must be wrapped in <Text>)
+    }
+    if (child.style.display === "none") {
+      continue;
+    }
+    const childYoga = buildNode(child);
+    yn.insertChild(childYoga, index);
+    index += 1;
+  }
+  return yn;
+}
+
+type Grid = string[][];
+
+function writeText(grid: Grid, x: number, y: number, text: string): void {
+  if (y < 0 || x < 0) return;
+  if (!grid[y]) grid[y] = [];
+  const row = grid[y];
+  let col = x;
+  for (const { segment } of SEGMENTER.segment(text)) {
+    if (segment === "\n") continue;
+    const w = stringWidth(segment);
+    if (w === 0) {
+      // fold zero-width onto previous cell if any
+      if (col > 0 && row[col - 1] !== undefined && row[col - 1] !== "") {
+        row[col - 1] += segment;
+      }
+      continue;
+    }
+    row[col] = segment;
+    for (let k = 1; k < w; k += 1) {
+      row[col + k] = "";
+    }
+    col += w;
+  }
+}
+
+/** Paint a laid-out subtree into the grid at the given absolute offset. */
+function paint(node: DOMElement, offsetX: number, offsetY: number, grid: Grid): void {
+  const yn = node.yogaNode as YogaNode;
+  if (!yn) return;
+  const left = offsetX + yn.getComputedLeft();
+  const top = offsetY + yn.getComputedTop();
+
+  if (isTextElement(node)) {
+    const width = Math.max(1, Math.round(yn.getComputedWidth()));
+    const text = squashText(node);
+    const wrapMode = node.style.wrap;
+    const lines = wrapMode && wrapMode !== "wrap" ? text.split("\n") : wrapText(text, width);
+    for (let i = 0; i < lines.length; i += 1) {
+      writeText(grid, Math.round(left), Math.round(top) + i, lines[i]);
+    }
+    return;
+  }
+
+  for (const child of node.childNodes) {
+    if (child.nodeName === "#text" || child.style.display === "none") {
+      continue;
+    }
+    paint(child, left, top, grid);
+  }
+}
+
+/** Serialize a cell grid to terminal rows (continuations skipped, gaps spaced). */
+function gridToLines(grid: Grid, height: number): string[] {
+  const lines: string[] = [];
+  for (let y = 0; y < height; y += 1) {
+    const row = grid[y];
+    if (!row) {
+      lines.push("");
+      continue;
+    }
+    let line = "";
+    for (let col = 0; col < row.length; col += 1) {
+      const cell = row[col];
+      if (cell === undefined) line += " ";
+      else if (cell === "") continue; // wide-glyph continuation
+      else line += cell;
+    }
+    lines.push(line.replace(/\s+$/u, ""));
+  }
+  return lines;
+}
+
+/**
+ * Lay out a list of sibling DOM elements as a column of the given width and
+ * return the painted terminal rows. Yoga nodes are freed after painting.
+ */
+export function layoutNodesToLines(children: DOMElement[], width: number): string[] {
+  const root = Yoga.Node.create();
+  root.setFlexDirection(Yoga.FLEX_DIRECTION_COLUMN);
+  root.setWidth(width);
+
+  let index = 0;
+  for (const child of children) {
+    if (child.style.display === "none") continue;
+    const yn = buildNode(child);
+    root.insertChild(yn, index);
+    index += 1;
+  }
+
+  root.calculateLayout(width, undefined, Yoga.DIRECTION_LTR);
+
+  const grid: Grid = [];
+  for (const child of children) {
+    if (child.style.display === "none" || !child.yogaNode) continue;
+    paint(child, 0, 0, grid);
+  }
+  const height = Math.max(Math.round(root.getComputedHeight()), grid.length);
+
+  const lines = gridToLines(grid, height);
+
+  // Detach and free Yoga nodes to avoid wasm memory growth.
+  clearYoga(children);
+  root.freeRecursive();
+
+  return lines;
+}
+
+function clearYoga(nodes: DOMNode[]): void {
+  for (const node of nodes) {
+    if (node.nodeName === "#text") continue;
+    node.yogaNode = undefined;
+    clearYoga(node.childNodes);
+  }
+}

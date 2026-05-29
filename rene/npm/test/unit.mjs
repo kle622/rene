@@ -61,7 +61,7 @@ test("Text renders its content", () => {
   const textEl = createNode("ink-text");
   appendChildNode(textEl, createTextNode("hello"));
   appendChildNode(root, textEl);
-  const { output } = renderToOutput(root);
+  const { output } = renderToOutput(root, 40);
   assert.strictEqual(output, "hello");
 });
 
@@ -71,7 +71,7 @@ test("Transform applies to text", () => {
   textEl.internal_transform = (s) => s.toUpperCase();
   appendChildNode(textEl, createTextNode("hi"));
   appendChildNode(root, textEl);
-  const { output } = renderToOutput(root);
+  const { output } = renderToOutput(root, 40);
   assert.strictEqual(output, "HI");
 });
 
@@ -87,7 +87,7 @@ test("Static content separates from dynamic", () => {
   appendChildNode(dyn, createTextNode("status"));
   appendChildNode(root, dyn);
 
-  const { staticLines, output } = renderToOutput(root);
+  const { staticLines, output } = renderToOutput(root, 40);
   assert.deepStrictEqual(staticLines, ["log A"]);
   assert.strictEqual(output, "status");
 });
