@@ -153,6 +153,21 @@ test("measureElement returns computed box dimensions", () => {
   assert.strictEqual(dims.height, 3);
 });
 
+test("Box overflow:hidden clips child content to its bounds", () => {
+  const root = createNode("ink-root");
+  const outer = createNode("ink-box");
+  outer.style = { width: 4, overflow: "hidden" };
+  const inner = createNode("ink-box");
+  inner.style = { width: 10 };
+  const txt = createNode("ink-text");
+  appendChildNode(txt, createTextNode("abcdefghij"));
+  appendChildNode(inner, txt);
+  appendChildNode(outer, inner);
+  appendChildNode(root, outer);
+  const { output } = renderToOutput(root, 20);
+  assert.strictEqual(output.split("\n")[0], "abcd", `clipped to width 4, got ${JSON.stringify(output.split("\n")[0])}`);
+});
+
 test("Box borderColor styles the border glyphs", () => {
   const root = createNode("ink-root");
   const box = createNode("ink-box");

@@ -284,7 +284,24 @@ function styledGraphemes(node: DOMNode, parentStyle: Styles): Array<{ g: string;
 type GridCell = { ch: string; sgr: string };
 type Grid = GridCell[][];
 
-function writeText(grid: Grid, x: number, y: number, text: string, sgr: string): void {
+/** A clip rectangle (exclusive `x1`/`y1`); `undefined` means unclipped. */
+type Clip = { x0: number; y0: number; x1: number; y1: number } | undefined;
+
+function inClip(clip: Clip, x: number, y: number): boolean {
+  return !clip || (x >= clip.x0 && x < clip.x1 && y >= clip.y0 && y < clip.y1);
+}
+
+function intersectClip(a: Clip, b: { x0: number; y0: number; x1: number; y1: number }): Clip {
+  if (!a) return b;
+  return {
+    x0: Math.max(a.x0, b.x0),
+    y0: Math.max(a.y0, b.y0),
+    x1: Math.min(a.x1, b.x1),
+    y1: Math.min(a.y1, b.y1),
+  };
+}
+
+function writeText(grid: Grid, x: number, y: number, text: string, sgr: string, clip: Clip): void {
   if (y < 0 || x < 0) return;
   if (!grid[y]) grid[y] = [];
   const row = grid[y];
@@ -300,22 +317,33 @@ function writeText(grid: Grid, x: number, y: number, text: string, sgr: string):
       }
       continue;
     }
-    row[col] = { ch: segment, sgr };
-    for (let k = 1; k < w; k += 1) {
-      row[col + k] = { ch: "", sgr: "" };
+    if (inClip(clip, col, y)) {
+      row[col] = { ch: segment, sgr };
+      for (let k = 1; k < w; k += 1) {
+        if (inClip(clip, col + k, y)) row[col + k] = { ch: "", sgr: "" };
+      }
     }
     col += w;
   }
 }
 
-function writeChar(grid: Grid, x: number, y: number, ch: string, sgr: string): void {
+function writeChar(grid: Grid, x: number, y: number, ch: string, sgr: string, clip: Clip): void {
   if (x < 0 || y < 0) return;
+  if (!inClip(clip, x, y)) return;
   if (!grid[y]) grid[y] = [];
   grid[y][x] = { ch, sgr };
 }
 
 /** Draw a box's border rectangle (honoring per-edge toggles and colors). */
-function drawBorder(node: DOMElement, left: number, top: number, width: number, height: number, grid: Grid): void {
+function drawBorder(
+  node: DOMElement,
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+  grid: Grid,
+  clip: Clip,
+): void {
   const style = node.style;
   if (!style.borderStyle || width < 2 || height < 2) return;
   const c = BORDERS[style.borderStyle] ?? BORDERS.single;
@@ -336,27 +364,28 @@ function drawBorder(node: DOMElement, left: number, top: number, width: number, 
   const rightSgr = edge(style.borderRightColor, style.borderRightDimColor);
 
   if (showTop) {
-    for (let x = left + 1; x < right; x += 1) writeChar(grid, x, top, c.top, topSgr);
+    for (let x = left + 1; x < right; x += 1) writeChar(grid, x, top, c.top, topSgr, clip);
   }
   if (showBottom) {
-    for (let x = left + 1; x < right; x += 1) writeChar(grid, x, bottom, c.bottom, bottomSgr);
+    for (let x = left + 1; x < right; x += 1) writeChar(grid, x, bottom, c.bottom, bottomSgr, clip);
   }
   if (showLeft) {
-    for (let y = top + 1; y < bottom; y += 1) writeChar(grid, left, y, c.left, leftSgr);
+    for (let y = top + 1; y < bottom; y += 1) writeChar(grid, left, y, c.left, leftSgr, clip);
   }
   if (showRight) {
-    for (let y = top + 1; y < bottom; y += 1) writeChar(grid, right, y, c.right, rightSgr);
+    for (let y = top + 1; y < bottom; y += 1) writeChar(grid, right, y, c.right, rightSgr, clip);
   }
   // Corners are drawn where both adjoining edges are present (colored by the
   // top/bottom edge they sit on).
-  if (showTop && showLeft) writeChar(grid, left, top, c.topLeft, topSgr);
-  if (showTop && showRight) writeChar(grid, right, top, c.topRight, topSgr);
-  if (showBottom && showLeft) writeChar(grid, left, bottom, c.bottomLeft, bottomSgr);
-  if (showBottom && showRight) writeChar(grid, right, bottom, c.bottomRight, bottomSgr);
+  if (showTop && showLeft) writeChar(grid, left, top, c.topLeft, topSgr, clip);
+  if (showTop && showRight) writeChar(grid, right, top, c.topRight, topSgr, clip);
+  if (showBottom && showLeft) writeChar(grid, left, bottom, c.bottomLeft, bottomSgr, clip);
+  if (showBottom && showRight) writeChar(grid, right, bottom, c.bottomRight, bottomSgr, clip);
 }
 
-/** Paint a laid-out subtree into the grid at the given absolute offset. */
-function paint(node: DOMElement, offsetX: number, offsetY: number, grid: Grid): void {
+/** Paint a laid-out subtree into the grid at the given absolute offset, clipped
+ *  to `clip` (set by an ancestor with `overflow: hidden`). */
+function paint(node: DOMElement, offsetX: number, offsetY: number, grid: Grid, clip: Clip): void {
   const yn = node.yogaNode as YogaNode;
   if (!yn) return;
   const left = offsetX + yn.getComputedLeft();
@@ -385,22 +414,36 @@ function paint(node: DOMElement, offsetX: number, offsetY: number, grid: Grid): 
         while (si < spans.length && spans[si].g !== segment) si += 1;
         const sgr = si < spans.length ? spans[si].sgr : "";
         if (si < spans.length) si += 1;
-        writeText(grid, col, baseTop + i, segment, sgr);
+        writeText(grid, col, baseTop + i, segment, sgr, clip);
         col += stringWidth(segment);
       }
     }
     return;
   }
 
+  const w = Math.round(yn.getComputedWidth());
+  const hgt = Math.round(yn.getComputedHeight());
+
   if (node.style.borderStyle) {
-    drawBorder(node, Math.round(left), Math.round(top), Math.round(yn.getComputedWidth()), Math.round(yn.getComputedHeight()), grid);
+    drawBorder(node, Math.round(left), Math.round(top), w, hgt, grid, clip);
+  }
+
+  // `overflow: hidden` clips descendant content to this box's bounds.
+  let childClip = clip;
+  if (node.style.overflow === "hidden" || node.style.overflowX === "hidden" || node.style.overflowY === "hidden") {
+    childClip = intersectClip(clip, {
+      x0: Math.round(left),
+      y0: Math.round(top),
+      x1: Math.round(left) + w,
+      y1: Math.round(top) + hgt,
+    });
   }
 
   for (const child of node.childNodes) {
     if (child.nodeName === "#text" || child.style.display === "none") {
       continue;
     }
-    paint(child, left, top, grid);
+    paint(child, left, top, grid, childClip);
   }
 }
 
@@ -468,7 +511,7 @@ export function layoutNodesToLines(children: DOMElement[], width: number): strin
   const grid: Grid = [];
   for (const child of children) {
     if (child.style.display === "none" || !child.yogaNode) continue;
-    paint(child, 0, 0, grid);
+    paint(child, 0, 0, grid, undefined);
   }
   const height = Math.max(Math.round(root.getComputedHeight()), grid.length);
 
