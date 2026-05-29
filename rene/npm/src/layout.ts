@@ -182,6 +182,7 @@ function applyStyle(yn: YogaNode, style: Styles): void {
   if (style.rowGap !== undefined) yn.setGap(Yoga.GUTTER_ROW, style.rowGap);
   if (style.columnGap !== undefined) yn.setGap(Yoga.GUTTER_COLUMN, style.columnGap);
   if (style.display === "none") yn.setDisplay(Yoga.DISPLAY_NONE);
+  if (style.position === "absolute") yn.setPositionType(Yoga.POSITION_TYPE_ABSOLUTE);
 
   // Borders reserve one cell on each present edge so content is inset.
   if (style.borderStyle) {

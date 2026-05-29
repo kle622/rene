@@ -153,6 +153,25 @@ test("measureElement returns computed box dimensions", () => {
   assert.strictEqual(dims.height, 3);
 });
 
+test("position:absolute removes a child from flow", () => {
+  const root = createNode("ink-root");
+  const col = createNode("ink-box");
+  col.style = { flexDirection: "column" };
+  const a = createNode("ink-text");
+  appendChildNode(a, createTextNode("a"));
+  const abs = createNode("ink-box");
+  abs.style = { position: "absolute", height: 5 };
+  const b = createNode("ink-text");
+  appendChildNode(b, createTextNode("b"));
+  appendChildNode(col, a);
+  appendChildNode(col, abs); // out of flow: should not push "b" down by 5
+  appendChildNode(col, b);
+  appendChildNode(root, col);
+  const lines = renderToOutput(root, 20).output.split("\n");
+  assert.strictEqual(lines[0], "a");
+  assert.strictEqual(lines[1], "b");
+});
+
 test("Box overflow:hidden clips child content to its bounds", () => {
   const root = createNode("ink-root");
   const outer = createNode("ink-box");
