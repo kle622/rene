@@ -8,6 +8,7 @@
  * dynamic tree (→ live region), which is the split the core needs.
  */
 import type { DOMElement, DOMNode } from "./dom.js";
+import { squashText } from "./text.js";
 
 export type Rendered = {
   /** Lines produced by `<Static>` content this render (written once). */
@@ -15,25 +16,6 @@ export type Rendered = {
   /** The dynamic frame, as a single string with `\n` between rows. */
   output: string;
 };
-
-/** Concatenate the text of a text element's descendants, applying transforms. */
-function squashText(node: DOMNode, index = 0): string {
-  if (node.nodeName === "#text") {
-    return node.nodeValue;
-  }
-  let text = "";
-  if (node.nodeName === "ink-text" || node.nodeName === "ink-virtual-text") {
-    let childIndex = 0;
-    for (const child of node.childNodes) {
-      text += squashText(child, childIndex);
-      childIndex += 1;
-    }
-  }
-  if (typeof node.internal_transform === "function") {
-    text = node.internal_transform(text, index);
-  }
-  return text;
-}
 
 /** Render a non-text node to a list of lines (box children stack vertically). */
 function renderLines(node: DOMElement): string[] {

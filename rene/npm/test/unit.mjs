@@ -11,6 +11,7 @@ import {
   insertBeforeNode,
 } from "../dist/dom.js";
 import { renderToOutput } from "../dist/output.js";
+import { wrapText, widestLine } from "../dist/text.js";
 
 const ESC = String.fromCharCode(27);
 
@@ -132,6 +133,33 @@ test("parseInput maps ctrl-letter", () => {
 test("parseInput passes through printable and flags shift", () => {
   assert.deepStrictEqual(parseInput("a").input, "a");
   assert.strictEqual(parseInput("A").key.shift, true);
+});
+
+// --- text wrapping (for Yoga text measurement) ---
+
+test("wrapText keeps short text on one line", () => {
+  assert.deepStrictEqual(wrapText("hello", 10), ["hello"]);
+});
+
+test("wrapText word-wraps", () => {
+  assert.deepStrictEqual(wrapText("the quick brown", 9), ["the quick", "brown"]);
+});
+
+test("wrapText hard-breaks overlong words", () => {
+  assert.deepStrictEqual(wrapText("abcdefgh", 3), ["abc", "def", "gh"]);
+});
+
+test("wrapText treats newlines as hard breaks", () => {
+  assert.deepStrictEqual(wrapText("a\nb", 10), ["a", "b"]);
+});
+
+test("wrapText counts wide chars as two columns", () => {
+  assert.deepStrictEqual(wrapText("中文字", 4), ["中文", "字"]);
+});
+
+test("widestLine measures the longest line", () => {
+  assert.strictEqual(widestLine("a\nbbb\ncc"), 3);
+  assert.strictEqual(widestLine("中x"), 3);
 });
 
 console.log(`ok - Ink layer unit tests (${passed} passed)`);
