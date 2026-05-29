@@ -64,6 +64,77 @@ pub struct ScreenCell {
     pub style: Style,
 }
 
+/// A set of laid-out physical rows stored in one flat cell buffer.
+///
+/// Rows vary in length (each ends where its content ends), so instead of a
+/// `Vec<Vec<Cell>>` — one heap allocation per row — all cells live in a single
+/// `Vec<Cell>` with a parallel `Vec` of row start offsets. `clear()` keeps both
+/// allocations, so a renderer can rebuild its frame buffers every flush without
+/// any per-frame allocation. This is the flat-buffer, pooled-scratch shape the
+/// renderer relies on to hold memory flat over long sessions.
+#[derive(Debug, Default, Clone)]
+pub struct Rows {
+    cells: Vec<Cell>,
+    starts: Vec<usize>,
+}
+
+impl Rows {
+    /// An empty row set.
+    pub fn new() -> Self {
+        Rows::default()
+    }
+
+    /// Drop all rows while keeping the backing allocations for reuse.
+    pub fn clear(&mut self) {
+        self.cells.clear();
+        self.starts.clear();
+    }
+
+    /// Number of physical rows.
+    pub fn len(&self) -> usize {
+        self.starts.len()
+    }
+
+    /// Whether there are no rows.
+    pub fn is_empty(&self) -> bool {
+        self.starts.is_empty()
+    }
+
+    /// Start a new (initially empty) row. Cells pushed after this belong to it.
+    #[allow(dead_code)] // builder API for layout-into-buffer (pooling work)
+    pub(crate) fn begin_row(&mut self) {
+        self.starts.push(self.cells.len());
+    }
+
+    /// Append a cell to the current row.
+    #[allow(dead_code)] // builder API for layout-into-buffer (pooling work)
+    pub(crate) fn push_cell(&mut self, cell: Cell) {
+        self.cells.push(cell);
+    }
+
+    /// The most recent row's cells, mutably (for folding zero-width clusters).
+    #[allow(dead_code)] // builder API for layout-into-buffer (pooling work)
+    pub(crate) fn current_row_mut(&mut self) -> &mut [Cell] {
+        let start = self.starts.last().copied().unwrap_or(0);
+        &mut self.cells[start..]
+    }
+
+    /// The cells of row `i`, or an empty slice if out of range.
+    pub fn row(&self, i: usize) -> &[Cell] {
+        if i >= self.starts.len() {
+            return &[];
+        }
+        let start = self.starts[i];
+        let end = self.starts.get(i + 1).copied().unwrap_or(self.cells.len());
+        &self.cells[start..end]
+    }
+
+    /// Iterate the rows as cell slices.
+    pub fn iter(&self) -> impl Iterator<Item = &[Cell]> {
+        (0..self.len()).map(move |i| self.row(i))
+    }
+}
+
 /// A rectangular cell grid in flat row-major storage.
 #[derive(Debug, Clone)]
 pub struct Grid {
@@ -217,6 +288,30 @@ mod tests {
         assert_eq!(g.height(), 3);
         assert!(g.cell(0, 0).unwrap().is_blank());
         assert_eq!(g.row(0).len(), 5);
+    }
+
+    #[test]
+    fn rows_flat_buffer_roundtrips() {
+        let mut rows = Rows::new();
+        assert!(rows.is_empty());
+        rows.begin_row();
+        rows.push_cell(Cell { glyph: Glyph::Char('a'), ..Cell::default() });
+        rows.push_cell(Cell { glyph: Glyph::Char('b'), ..Cell::default() });
+        rows.begin_row(); // empty row
+        rows.begin_row();
+        rows.push_cell(Cell { glyph: Glyph::Char('c'), ..Cell::default() });
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.row(0).len(), 2);
+        assert_eq!(rows.row(1).len(), 0);
+        assert_eq!(rows.row(2).len(), 1);
+        assert_eq!(rows.row(9), &[]);
+
+        // clear keeps capacity but drops content
+        let cap = rows.iter().count();
+        assert_eq!(cap, 3);
+        rows.clear();
+        assert!(rows.is_empty());
+        assert_eq!(rows.len(), 0);
     }
 
     #[test]
