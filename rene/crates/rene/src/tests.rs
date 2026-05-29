@@ -141,6 +141,38 @@ fn long_line_wraps_in_screen() {
 }
 
 #[test]
+fn wide_chars_compose_in_screen() {
+    let mut r = Renderer::new(10, 2, plain());
+    r.append("a中b\n");
+    assert_eq!(row_texts(&r), vec!["a中b", ""]);
+    // Column layout: 'a'(w1), '中'(w2) + continuation(w0), 'b'(w1), then blanks.
+    let row0 = &r.screen()[0];
+    assert_eq!(row0[0].width, 1);
+    assert_eq!(row0[1].width, 2);
+    assert_eq!(row0[1].text, "中");
+    assert_eq!(row0[2].width, 0);
+    assert_eq!(row0[2].text, "");
+    assert_eq!(row0[3].text, "b");
+}
+
+#[test]
+fn emoji_cluster_in_live_region() {
+    let mut r = Renderer::new(10, 2, plain());
+    // Family emoji (ZWJ sequence) renders as a single width-2 cell.
+    r.set_live("👍🏽 ok");
+    let texts = row_texts(&r);
+    assert_eq!(texts[0], "👍🏽 ok");
+}
+
+#[test]
+fn wide_char_wraps_in_screen_at_edge() {
+    let mut r = Renderer::new(3, 3, plain());
+    // "ab中": a,b fill cols 0,1; 中 needs 2 cols but only 1 left -> wraps.
+    r.append("ab中\n");
+    assert_eq!(row_texts(&r), vec!["ab", "中", ""]);
+}
+
+#[test]
 fn streaming_partial_then_flush_roundtrips_screen() {
     let mut r = Renderer::new(20, 3, plain());
     r.append("downloading");
