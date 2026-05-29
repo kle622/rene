@@ -1,0 +1,36 @@
+{
+  "name": "rene",
+  "version": "0.1.0",
+  "description": "Streaming-first terminal renderer matching Ink's visible output, backed by a Rust core.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kle622/rene.git"
+  },
+  "main": "index.js",
+  "types": "index.d.ts",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "binding.js",
+    "binding.d.ts",
+    "*.node"
+  ],
+  "napi": {
+    "name": "rene",
+    "triples": {
+      "defaults": true,
+      "additional": []
+    }
+  },
+  "scripts": {
+    "build": "napi build --platform --release --cargo-cwd ../crates/rene-node --js binding.js --dts binding.d.ts && npm run build:ts",
+    "build:debug": "napi build --platform --cargo-cwd ../crates/rene-node --js binding.js --dts binding.d.ts && npm run build:ts",
+    "build:ts": "tsc -p tsconfig.json",
+    "test": "node test/smoke.mjs"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^2.18.4",
+    "typescript": "^5.4.0"
+  }
+}
