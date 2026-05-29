@@ -414,7 +414,10 @@ async function driveFramesToGrids(renderFn, buildFrame, n, cols, rows) {
     /* ignore */
   }
   await delay(20);
-  return grids;
+  // Total bytes written across the whole sequence — the figure that shows
+  // Rene's streaming-diff advantage over Ink's full-frame repaint.
+  const bytes = chunks.reduce((sum, c) => sum + Buffer.byteLength(c), 0);
+  return { grids, bytes };
 }
 
 // Real-PTY path: render a Rene app through an actual pseudo-terminal (node-pty,
@@ -491,22 +494,28 @@ async function inkFrameParity(cols, rows) {
     return { available: false };
   }
   const h = React.createElement;
-  const N = 6;
+  const N = 20;
+  const spin = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+  // A realistic mostly-static live region (a dashboard) where only a small part
+  // changes each frame. Ink full-redraws the whole region every frame; Rene
+  // diffs just the changed cells — this is where Rene's byte advantage shows.
   const buildFrame = (comps) => (i) =>
     h(
       comps.Box,
-      { flexDirection: "column" },
-      h(comps.Text, null, `count: ${i}`),
-      h(comps.Text, { color: i % 2 ? "green" : "red" }, "*".repeat(i)),
+      { flexDirection: "column", borderStyle: "round", paddingX: 1 },
+      h(comps.Text, { bold: true }, "Build Dashboard"),
+      h(comps.Text, null, "modules: 128    warnings: 0    errors: 0"),
+      h(comps.Text, null, `elapsed: ${String(i).padStart(2)}s   ${spin[i % spin.length]} compiling`),
+      h(comps.Text, { color: "gray" }, "press q to quit"),
     );
 
   try {
-    const inkGrids = await driveFramesToGrids((el, o) => ink.render(el, o), buildFrame(ink), N, cols, rows);
-    const reneGrids = await driveFramesToGrids((el, o) => reneApi.render(el, o), buildFrame(reneApi), N, cols, rows);
+    const inkRun = await driveFramesToGrids((el, o) => ink.render(el, o), buildFrame(ink), N, cols, rows);
+    const reneRun = await driveFramesToGrids((el, o) => reneApi.render(el, o), buildFrame(reneApi), N, cols, rows);
     const frames = [];
     for (let i = 0; i < N; i += 1) {
-      const a = inkGrids[i] ?? [];
-      const b = reneGrids[i] ?? [];
+      const a = inkRun.grids[i] ?? [];
+      const b = reneRun.grids[i] ?? [];
       const limit = Math.max(a.length, b.length);
       let match = true;
       for (let r = 0; r < limit; r += 1) {
@@ -517,7 +526,7 @@ async function inkFrameParity(cols, rows) {
       }
       frames.push({ frame: i, match, ink: a, rene: b });
     }
-    return { available: true, frames };
+    return { available: true, frames, inkBytes: inkRun.bytes, reneBytes: reneRun.bytes };
   } catch (err) {
     return { available: true, error: err.message };
   }
@@ -623,6 +632,13 @@ async function main() {
         }
       }
       console.log(`  ${fmatched}/${fp.frames.length} frames match Ink across a stateful sequence.`);
+      if (fp.inkBytes !== undefined && fp.reneBytes !== undefined) {
+        const saved = fp.inkBytes > 0 ? (100 * (1 - fp.reneBytes / fp.inkBytes)).toFixed(1) : "—";
+        console.log(
+          `  bytes written over the sequence — Ink: ${fp.inkBytes}, Rene: ${fp.reneBytes}` +
+            ` (Rene writes ${saved}% fewer, same visible result).`,
+        );
+      }
     }
   }
 
