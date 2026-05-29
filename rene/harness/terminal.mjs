@@ -146,7 +146,12 @@ export class Terminal {
         this._carriageReturn();
         i += 1;
       } else if (ch === "\n") {
+        // Emulate the tty's ONLCR translation (newline -> CR+LF) that cooked
+        // output relies on. Ink emits bare "\n" between rows; a real terminal
+        // receives "\r\n". (Rene emits explicit "\r\n"; the extra CR is a
+        // harmless no-op.)
         flushRun(i);
+        this._carriageReturn();
         this._lineFeed();
         i += 1;
       } else if (ch === "\b") {
