@@ -296,6 +296,59 @@ async function inkParityCheck(cols, rows) {
       build: ({ Box, Text }) =>
         h(Box, null, h(Text, { color: "green" }, "ok "), h(Text, { color: "red" }, "err")),
     },
+    {
+      name: "justify-between",
+      build: ({ Box, Text }) =>
+        h(
+          Box,
+          { flexDirection: "row", justifyContent: "space-between", width: 16 },
+          h(Text, null, "x"),
+          h(Text, null, "y"),
+          h(Text, null, "z"),
+        ),
+    },
+    {
+      name: "justify-center",
+      build: ({ Box, Text }) =>
+        h(Box, { flexDirection: "row", justifyContent: "center", width: 12 }, h(Text, null, "mid")),
+    },
+    {
+      name: "align-center",
+      build: ({ Box, Text }) =>
+        h(
+          Box,
+          { flexDirection: "column", alignItems: "center", width: 10 },
+          h(Text, null, "a"),
+          h(Text, null, "bbbb"),
+        ),
+    },
+    {
+      name: "gap-row",
+      build: ({ Box, Text }) =>
+        h(Box, { flexDirection: "row", gap: 2 }, h(Text, null, "p"), h(Text, null, "q"), h(Text, null, "r")),
+    },
+    {
+      name: "margin",
+      build: ({ Box, Text }) => h(Box, { marginLeft: 3, marginTop: 1 }, h(Text, null, "shifted")),
+    },
+    {
+      name: "nested-boxes",
+      build: ({ Box, Text }) =>
+        h(
+          Box,
+          { borderStyle: "single", padding: 1 },
+          h(Box, { flexDirection: "column" }, h(Text, null, "r1"), h(Text, null, "r2")),
+        ),
+    },
+    {
+      name: "wide-unicode",
+      build: ({ Box, Text }) => h(Box, null, h(Text, null, "中文 mix")),
+    },
+    {
+      name: "wrap-paragraph",
+      build: ({ Box, Text }) =>
+        h(Box, { width: 12 }, h(Text, null, "the quick brown fox jumps")),
+    },
   ];
 
   const results = [];
