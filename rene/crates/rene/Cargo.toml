@@ -12,5 +12,6 @@ name = "rene"
 [dependencies]
 unicode-width = "0.1"
 unicode-segmentation = "1"
+bitflags = "2"
 
 [dev-dependencies]
