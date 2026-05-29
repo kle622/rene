@@ -13,7 +13,7 @@ import {
 import { renderToOutput } from "../dist/output.js";
 import { wrapText, widestLine, truncate } from "../dist/text.js";
 import { measureElement } from "../dist/index.js";
-import { styleToOpen } from "../dist/ansi.js";
+import { styleToOpen, setColorDepth } from "../dist/ansi.js";
 
 const ESC = String.fromCharCode(27);
 
@@ -285,6 +285,25 @@ test("styleToOpen maps hex/rgb truecolor", () => {
 
 test("styleToOpen is empty for unstyled", () => {
   assert.strictEqual(styleToOpen({}), "");
+});
+
+test("color downsampling honors color depth", () => {
+  try {
+    // 256-color: truecolor red -> palette index 196
+    setColorDepth(8);
+    assert.strictEqual(styleToOpen({ color: "#ff0000" }), `${ESC}[38;5;196m`);
+    // 16-color: truecolor red -> bright red (91)
+    setColorDepth(4);
+    assert.strictEqual(styleToOpen({ color: "#ff0000" }), `${ESC}[91m`);
+    // monochrome: color dropped
+    setColorDepth(1);
+    assert.strictEqual(styleToOpen({ color: "#ff0000" }), "");
+    // truecolor: passes through
+    setColorDepth(24);
+    assert.strictEqual(styleToOpen({ color: "#ff0000" }), `${ESC}[38;2;255;0;0m`);
+  } finally {
+    setColorDepth(24); // restore default for other tests
+  }
 });
 
 console.log(`ok - Ink layer unit tests (${passed} passed)`);

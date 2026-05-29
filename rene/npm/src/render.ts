@@ -13,6 +13,7 @@ import { RenderCore } from "./core.js";
 import { createNode } from "./dom.js";
 import { reconciler, type Container } from "./reconciler.js";
 import { renderToOutput } from "./output.js";
+import { setColorDepth } from "./ansi.js";
 
 export type RenderOptions = {
   stdout?: NodeJS.WriteStream;
@@ -42,6 +43,11 @@ export function render(tree: ReactNode, options: RenderOptions = {}): Instance {
   const width = stdout.columns ?? 80;
   const height = stdout.rows ?? 24;
   const core = new RenderCore(width, height);
+
+  // Downsample colors to the terminal's capability (truecolor → 256 → 16),
+  // matching Ink/chalk. Defaults to truecolor when the stream can't report.
+  const stdoutAny = stdout as unknown as { getColorDepth?: () => number };
+  setColorDepth(typeof stdoutAny.getColorDepth === "function" ? stdoutAny.getColorDepth() : 24);
 
   const container: Container = {
     node: createNode("ink-root"),

@@ -51,18 +51,57 @@ function parseRgb(color: string): [number, number, number] | undefined {
   return undefined;
 }
 
-/** SGR codes for a foreground (`bg=false`) or background (`bg=true`) color. */
+// Active color depth in bits, matching `tty.WriteStream.getColorDepth()`:
+// 24 = truecolor, 8 = 256-color, 4 = 16-color, 1 = monochrome. Colors are
+// downsampled to fit, exactly as Ink/chalk do on color-limited terminals.
+let colorDepth = 24;
+
+/** Set the active color depth (e.g. from `stdout.getColorDepth()`). */
+export function setColorDepth(bits: number): void {
+  colorDepth = bits;
+}
+
+/** Map an 8-bit RGB channel to the 6-level (0..5) color cube axis. */
+function to6(v: number): number {
+  return v < 48 ? 0 : v < 115 ? 1 : Math.min(5, Math.round((v - 35) / 40));
+}
+
+/** Nearest xterm-256 palette index for an RGB triple. */
+function rgbTo256(r: number, g: number, b: number): number {
+  if (r === g && g === b) {
+    if (r < 8) return 16;
+    if (r > 248) return 231;
+    return Math.round(((r - 8) / 247) * 24) + 232;
+  }
+  return 16 + 36 * to6(r) + 6 * to6(g) + to6(b);
+}
+
+/** Nearest of the 16 ANSI colors (0..15) for an RGB triple. */
+function rgbTo16(r: number, g: number, b: number): number {
+  const bright = Math.max(r, g, b) > 160 ? 8 : 0;
+  const threshold = bright ? 100 : 70;
+  const bit = (r > threshold ? 1 : 0) | (g > threshold ? 2 : 0) | (b > threshold ? 4 : 0);
+  return bright + bit;
+}
+
+/** SGR codes for a foreground (`bg=false`) or background (`bg=true`) color,
+ *  downsampled to the active color depth. */
 function colorCodes(color: string, bg: boolean): number[] {
+  if (colorDepth < 4) return []; // monochrome: no color
+
+  const emit16 = (n: number): number[] =>
+    n < 8 ? [(bg ? 40 : 30) + n] : [(bg ? 100 : 90) + (n - 8)];
+
   const named = NAMED[color];
   if (named !== undefined) {
-    if (named < 8) return [(bg ? 40 : 30) + named];
-    return [(bg ? 100 : 90) + (named - 8)];
+    return emit16(named); // named colors are already in the 16-color set
   }
   const rgb = parseRgb(color);
-  if (rgb) {
-    return [bg ? 48 : 38, 2, rgb[0], rgb[1], rgb[2]];
-  }
-  return [];
+  if (!rgb) return [];
+
+  if (colorDepth >= 24) return [bg ? 48 : 38, 2, rgb[0], rgb[1], rgb[2]];
+  if (colorDepth >= 8) return [bg ? 48 : 38, 5, rgbTo256(rgb[0], rgb[1], rgb[2])];
+  return emit16(rgbTo16(rgb[0], rgb[1], rgb[2]));
 }
 
 /** Build the SGR open sequence for a style, or `""` if it is unstyled. */
