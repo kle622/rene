@@ -17,7 +17,7 @@ import {
   type DOMNode,
   type ElementName,
   type TextNode,
-} from "./dom";
+} from "./dom.js";
 
 type Props = Record<string, unknown>;
 

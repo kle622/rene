@@ -3,7 +3,7 @@
  * dimensions come from the Yoga layout attached during the layout step; until
  * then this returns the last computed layout if present, else zeroes.
  */
-import type { DOMElement } from "./dom";
+import type { DOMElement } from "./dom.js";
 
 export type Dimensions = { width: number; height: number };
 

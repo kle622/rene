@@ -7,11 +7,11 @@
  */
 import { EventEmitter } from "node:events";
 import { createElement, type ReactNode } from "react";
-import { App } from "./app";
-import { RenderCore } from "./core";
-import { createNode } from "./dom";
-import { reconciler, type Container } from "./reconciler";
-import { renderToOutput } from "./output";
+import { App } from "./app.js";
+import { RenderCore } from "./core.js";
+import { createNode } from "./dom.js";
+import { reconciler, type Container } from "./reconciler.js";
+import { renderToOutput } from "./output.js";
 
 export type RenderOptions = {
   stdout?: NodeJS.WriteStream;

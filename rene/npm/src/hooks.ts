@@ -15,7 +15,7 @@ import {
   type StderrContextValue,
   type StdinContextValue,
   type StdoutContextValue,
-} from "./contexts";
+} from "./contexts.js";
 
 const ESC = String.fromCharCode(27);
 const DEL = String.fromCharCode(127);

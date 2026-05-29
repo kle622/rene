@@ -6,8 +6,11 @@
  * scrollback transcript, the dynamic frame is `setLive`d, and `flush()` returns
  * the minimal escape bytes to write to the terminal. Exposed at the `rene/core`
  * subpath for the harness and advanced use.
+ *
+ * The package is ESM; the napi addon is CommonJS (`binding.cjs`), so it is
+ * loaded via `createRequire` and typed locally here.
  */
-import { Rene as NativeRene } from "../binding";
+import { createRequire } from "node:module";
 
 /** Terminal capabilities advertised at construction time. */
 export interface Caps {
@@ -23,6 +26,23 @@ export interface ScreenCell {
   width: number;
 }
 
+interface NativeRene {
+  readonly width: number;
+  readonly height: number;
+  append(content: string): void;
+  setLive(content: string): void;
+  resize(width: number, height: number): void;
+  flush(): Buffer;
+  screen(): ScreenCell[][];
+}
+
+interface NativeReneCtor {
+  new (width: number, height: number, caps: Caps): NativeRene;
+}
+
+const require = createRequire(import.meta.url);
+const { Rene: NativeReneClass } = require("../binding.cjs") as { Rene: NativeReneCtor };
+
 const DEFAULT_CAPS: Caps = { synchronizedOutput: true };
 
 /** The streaming render core: append-only transcript + diffed pinned live region. */
@@ -30,7 +50,7 @@ export class RenderCore {
   private readonly native: NativeRene;
 
   constructor(width: number, height: number, caps: Caps = DEFAULT_CAPS) {
-    this.native = new NativeRene(width, height, {
+    this.native = new NativeReneClass(width, height, {
       synchronizedOutput: caps.synchronizedOutput,
     });
   }

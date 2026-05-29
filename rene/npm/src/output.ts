@@ -7,7 +7,7 @@
  * already separates `<Static>` subtrees (write-once, → transcript) from the
  * dynamic tree (→ live region), which is the split the core needs.
  */
-import type { DOMElement, DOMNode } from "./dom";
+import type { DOMElement, DOMNode } from "./dom.js";
 
 export type Rendered = {
   /** Lines produced by `<Static>` content this render (written once). */

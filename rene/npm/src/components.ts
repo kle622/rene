@@ -4,8 +4,8 @@
  * same tree.
  */
 import { createElement, forwardRef, type ReactNode, type Ref } from "react";
-import type { Styles, BorderStyle } from "./styles";
-import type { DOMElement } from "./dom";
+import type { Styles, BorderStyle } from "./styles.js";
+import type { DOMElement } from "./dom.js";
 
 // --- Box ---
 

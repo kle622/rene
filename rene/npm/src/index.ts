@@ -12,18 +12,18 @@
  */
 
 // Entry point
-export { render } from "./render";
-export type { RenderOptions, Instance } from "./render";
+export { render } from "./render.js";
+export type { RenderOptions, Instance } from "./render.js";
 
 // Components
-export { Box, Text, Newline, Spacer, Static, Transform } from "./components";
+export { Box, Text, Newline, Spacer, Static, Transform } from "./components.js";
 export type {
   BoxProps,
   TextProps,
   NewlineProps,
   StaticProps,
   TransformProps,
-} from "./components";
+} from "./components.js";
 
 // Hooks
 export {
@@ -34,11 +34,11 @@ export {
   useInput,
   useFocus,
   useFocusManager,
-} from "./hooks";
-export type { Key, UseInputOptions, UseFocusOptions } from "./hooks";
+} from "./hooks.js";
+export type { Key, UseInputOptions, UseFocusOptions } from "./hooks.js";
 
 // Utilities & types
-export { measureElement } from "./measure";
-export type { Dimensions } from "./measure";
-export type { DOMElement } from "./dom";
-export type { Styles, BorderStyle } from "./styles";
+export { measureElement } from "./measure.js";
+export type { Dimensions } from "./measure.js";
+export type { DOMElement } from "./dom.js";
+export type { Styles, BorderStyle } from "./styles.js";

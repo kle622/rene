@@ -12,7 +12,7 @@ import {
   StderrContext,
   StdinContext,
   StdoutContext,
-} from "./contexts";
+} from "./contexts.js";
 
 export type AppProps = {
   children: ReactNode;

@@ -3,7 +3,7 @@
  * shaped like Ink's so component/layout code ports directly. Nodes are plain
  * objects; layout (Yoga) and output attach to them in later steps.
  */
-import type { Styles } from "./styles";
+import type { Styles } from "./styles.js";
 
 export type ElementName = "ink-root" | "ink-box" | "ink-text" | "ink-virtual-text";
 
