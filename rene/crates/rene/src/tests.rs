@@ -60,7 +60,10 @@ fn open_line_and_live_stack() {
 fn long_transcript_scrolls_to_bottom() {
     let mut r = Renderer::new(10, 2, plain());
     r.append("l1\nl2\nl3\n");
-    assert_eq!(row_texts(&r), vec!["l2", "l3"]);
+    // Three lines each ending in `\n` on a 2-row viewport: the cursor ends on a
+    // fresh blank line below "l3", so the visible result is "l3" + blank (l1
+    // and l2 have scrolled into history) — matching a real terminal.
+    assert_eq!(row_texts(&r), vec!["l3", ""]);
 }
 
 #[test]

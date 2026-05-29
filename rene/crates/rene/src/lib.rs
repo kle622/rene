@@ -363,6 +363,14 @@ impl Renderer {
 
     /// Render the dynamic block: the open transcript line (if any) followed by
     /// the live region (if any).
+    ///
+    /// When both are empty the block is a single blank row: that row is the
+    /// cursor's own line. A completed transcript line ends in `\n`, which leaves
+    /// the cursor on a fresh line below it — so after `"line\n"` the visible
+    /// result is the line *plus* a trailing blank line, exactly as a real
+    /// terminal shows (and the line scrolls up to make room for it at the
+    /// bottom). Omitting this row desynchronizes `screen()` from the terminal at
+    /// the scroll boundary.
     fn render_dynamic(&self, pool: &mut GlyphPool) -> Vec<Vec<Cell>> {
         let mut rows = Vec::new();
         if !self.open_line.is_empty() {
@@ -375,6 +383,9 @@ impl Renderer {
         }
         if !self.live.is_empty() {
             rows.append(&mut layout::layout_text(&self.live, self.width, Style::new(), pool));
+        }
+        if rows.is_empty() {
+            rows.push(Vec::new());
         }
         rows
     }

@@ -1,0 +1,18 @@
+{
+  "name": "rene-harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Comparison and benchmark harness: drive Rene (and Ink) through a headless terminal, diff frames, and measure bytes/latency/memory.",
+  "scripts": {
+    "start": "node --expose-gc index.mjs",
+    "test": "node --expose-gc index.mjs"
+  },
+  "dependencies": {
+    "string-width": "^7.2.0"
+  },
+  "optionalDependencies": {
+    "ink": "^5.0.1",
+    "react": "^18.3.1"
+  }
+}
