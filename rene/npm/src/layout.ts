@@ -308,13 +308,13 @@ function writeText(grid: Grid, x: number, y: number, text: string, sgr: string):
   }
 }
 
-function writeChar(grid: Grid, x: number, y: number, ch: string): void {
+function writeChar(grid: Grid, x: number, y: number, ch: string, sgr: string): void {
   if (x < 0 || y < 0) return;
   if (!grid[y]) grid[y] = [];
-  grid[y][x] = { ch, sgr: "" };
+  grid[y][x] = { ch, sgr };
 }
 
-/** Draw a box's border rectangle (honoring per-edge toggles). */
+/** Draw a box's border rectangle (honoring per-edge toggles and colors). */
 function drawBorder(node: DOMElement, left: number, top: number, width: number, height: number, grid: Grid): void {
   const style = node.style;
   if (!style.borderStyle || width < 2 || height < 2) return;
@@ -326,23 +326,33 @@ function drawBorder(node: DOMElement, left: number, top: number, width: number, 
   const right = left + width - 1;
   const bottom = top + height - 1;
 
+  // Per-edge SGR: a per-edge color falls back to the box's borderColor, and a
+  // per-edge dim falls back to borderDimColor.
+  const edge = (color: string | undefined, dim: boolean | undefined): string =>
+    styleToOpen({ color: color ?? style.borderColor, dimColor: dim ?? style.borderDimColor });
+  const topSgr = edge(style.borderTopColor, style.borderTopDimColor);
+  const bottomSgr = edge(style.borderBottomColor, style.borderBottomDimColor);
+  const leftSgr = edge(style.borderLeftColor, style.borderLeftDimColor);
+  const rightSgr = edge(style.borderRightColor, style.borderRightDimColor);
+
   if (showTop) {
-    for (let x = left + 1; x < right; x += 1) writeChar(grid, x, top, c.top);
+    for (let x = left + 1; x < right; x += 1) writeChar(grid, x, top, c.top, topSgr);
   }
   if (showBottom) {
-    for (let x = left + 1; x < right; x += 1) writeChar(grid, x, bottom, c.bottom);
+    for (let x = left + 1; x < right; x += 1) writeChar(grid, x, bottom, c.bottom, bottomSgr);
   }
   if (showLeft) {
-    for (let y = top + 1; y < bottom; y += 1) writeChar(grid, left, y, c.left);
+    for (let y = top + 1; y < bottom; y += 1) writeChar(grid, left, y, c.left, leftSgr);
   }
   if (showRight) {
-    for (let y = top + 1; y < bottom; y += 1) writeChar(grid, right, y, c.right);
+    for (let y = top + 1; y < bottom; y += 1) writeChar(grid, right, y, c.right, rightSgr);
   }
-  // Corners are drawn where both adjoining edges are present.
-  if (showTop && showLeft) writeChar(grid, left, top, c.topLeft);
-  if (showTop && showRight) writeChar(grid, right, top, c.topRight);
-  if (showBottom && showLeft) writeChar(grid, left, bottom, c.bottomLeft);
-  if (showBottom && showRight) writeChar(grid, right, bottom, c.bottomRight);
+  // Corners are drawn where both adjoining edges are present (colored by the
+  // top/bottom edge they sit on).
+  if (showTop && showLeft) writeChar(grid, left, top, c.topLeft, topSgr);
+  if (showTop && showRight) writeChar(grid, right, top, c.topRight, topSgr);
+  if (showBottom && showLeft) writeChar(grid, left, bottom, c.bottomLeft, bottomSgr);
+  if (showBottom && showRight) writeChar(grid, right, bottom, c.bottomRight, bottomSgr);
 }
 
 /** Paint a laid-out subtree into the grid at the given absolute offset. */

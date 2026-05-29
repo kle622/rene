@@ -153,6 +153,19 @@ test("measureElement returns computed box dimensions", () => {
   assert.strictEqual(dims.height, 3);
 });
 
+test("Box borderColor styles the border glyphs", () => {
+  const root = createNode("ink-root");
+  const box = createNode("ink-box");
+  box.style = { borderStyle: "single", borderColor: "green", width: 6, height: 3 };
+  const txt = createNode("ink-text");
+  appendChildNode(txt, createTextNode("x"));
+  appendChildNode(box, txt);
+  appendChildNode(root, box);
+  const { output } = renderToOutput(root, 20);
+  // top border row carries the green SGR
+  assert.ok(output.split("\n")[0].includes(`${ESC}[32m`), `border colored, got ${JSON.stringify(output.split("\n")[0])}`);
+});
+
 test("Spacer pushes siblings apart in a row", () => {
   const root = createNode("ink-root");
   const row = createNode("ink-box");
