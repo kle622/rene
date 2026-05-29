@@ -1,17 +1,26 @@
 {
   "name": "rene",
   "version": "0.1.0",
-  "description": "Streaming-first terminal renderer matching Ink's visible output, backed by a Rust core.",
+  "description": "A drop-in, faster Ink: exact Ink API, backed by a streaming Rust core.",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/kle622/rene.git"
   },
-  "main": "index.js",
-  "types": "index.d.ts",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "default": "./dist/core.js"
+    }
+  },
   "files": [
-    "index.js",
-    "index.d.ts",
+    "dist",
     "binding.js",
     "binding.d.ts",
     "*.node"
@@ -29,9 +38,19 @@
     "build:ts": "tsc -p tsconfig.json",
     "test": "node test/smoke.mjs"
   },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-reconciler": "^0.29.2",
+    "string-width": "^7.2.0"
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  },
   "devDependencies": {
     "@napi-rs/cli": "^2.18.4",
     "@types/node": "^20.11.0",
+    "@types/react": "^18.3.3",
+    "@types/react-reconciler": "^0.28.8",
     "typescript": "^5.4.0"
   }
 }

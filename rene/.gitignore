@@ -11,6 +11,5 @@ npm-debug.log*
 npm/binding.js
 npm/binding.d.ts
 
-# Compiled TS outputs (generated from index.ts)
-npm/index.js
-npm/index.d.ts
+# Compiled TS outputs (tsc emits to npm/dist/)
+npm/dist/

@@ -10,7 +10,7 @@
 // Exits non-zero on any frame mismatch so it doubles as a correctness test.
 
 import { performance } from "node:perf_hooks";
-import { Rene } from "../npm/index.js";
+import { RenderCore as Rene } from "../npm/dist/core.js";
 import { Terminal, diffGrids } from "./terminal.mjs";
 
 const CAPS = { synchronizedOutput: true };
