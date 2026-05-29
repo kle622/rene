@@ -29,7 +29,7 @@ pub mod style;
 
 use std::collections::VecDeque;
 
-use glyph::{Glyph, GlyphPool};
+use glyph::GlyphPool;
 use grid::{Cell, Grid, ScreenCell};
 use style::Style;
 
@@ -468,20 +468,6 @@ fn cells_equal(p: &[Cell], n: &[Cell]) -> bool {
     (0..w).all(|c| cell_at(p, c) == cell_at(n, c))
 }
 
-/// Emit the bytes for a single cell (no styling yet): blanks become spaces,
-/// continuation columns emit nothing, and glyphs emit their text.
-fn emit_cell(cell: Cell, pool: &GlyphPool, out: &mut Vec<u8>) {
-    match cell.glyph {
-        Glyph::Blank => out.push(b' '),
-        Glyph::Continuation => {}
-        Glyph::Char(c) => {
-            let mut buf = [0u8; 4];
-            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-        }
-        Glyph::Cluster(id) => out.extend_from_slice(pool.resolve(id).as_bytes()),
-    }
-}
-
 /// Emit the minimal update for one changed row: reposition to the first changed
 /// column, then either clear to end of line (when the rest of the new row is
 /// blank) or overwrite the changed span. Spans are expanded to whole glyphs so
@@ -517,7 +503,7 @@ fn diff_row(cur: &mut DiffCursor, r: usize, p: &[Cell], n: &[Cell], pool: &Glyph
 
     cur.move_to(out, r, start);
     for c in start..=end {
-        emit_cell(cell_at(n, c), pool, out);
+        layout::emit_glyph(cell_at(n, c).glyph, pool, out);
     }
     cur.col = end + 1;
 }

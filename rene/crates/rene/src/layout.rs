@@ -119,6 +119,23 @@ pub fn split_logical_lines(text: &str) -> impl Iterator<Item = &str> {
     text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l))
 }
 
+/// Append a single glyph's bytes to `out`, resolving clusters via `pool`.
+///
+/// Blanks become a space, continuation columns of wide glyphs emit nothing
+/// (the lead cell already wrote the whole glyph), and chars/clusters emit their
+/// UTF-8.
+pub fn emit_glyph(glyph: Glyph, pool: &GlyphPool, out: &mut Vec<u8>) {
+    match glyph {
+        Glyph::Blank => out.push(b' '),
+        Glyph::Continuation => {}
+        Glyph::Char(c) => {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+        }
+        Glyph::Cluster(id) => out.extend_from_slice(pool.resolve(id).as_bytes()),
+    }
+}
+
 /// Append a row's visible text to `out`, resolving glyphs via `pool`.
 ///
 /// Trailing blank cells are not written (a cleared region already shows blank),
@@ -130,15 +147,7 @@ pub fn render_row_text(row: &[Cell], pool: &GlyphPool, out: &mut Vec<u8>) {
         return; // entirely blank row
     };
     for cell in &row[..=end] {
-        match cell.glyph {
-            Glyph::Blank => out.push(b' '),
-            Glyph::Continuation => {}
-            Glyph::Char(c) => {
-                let mut buf = [0u8; 4];
-                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-            }
-            Glyph::Cluster(id) => out.extend_from_slice(pool.resolve(id).as_bytes()),
-        }
+        emit_glyph(cell.glyph, pool, out);
     }
 }
 
