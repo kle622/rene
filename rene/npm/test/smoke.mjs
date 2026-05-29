@@ -2,7 +2,7 @@
 // fake stdout and checks the streamed bytes. Run with `npm test` after build.
 import assert from "node:assert";
 import React from "react";
-import { render, Box, Text, Static } from "../dist/index.js";
+import { render, Box, Text, Static, useFocus, useFocusManager } from "../dist/index.js";
 import { RenderCore } from "../dist/core.js";
 
 const h = React.createElement;
@@ -85,6 +85,23 @@ function fakeStdout(columns = 40, rows = 10) {
   const out = stdout.text();
   assert.ok(out.includes("plainframe"), "debug frame rendered");
   assert.ok(!out.includes(String.fromCharCode(27)), "debug output has no ANSI escapes");
+}
+
+// 7. Focus hooks integrate without throwing and render output.
+{
+  const stdout = fakeStdout();
+  function Item({ label, autoFocus }) {
+    const { isFocused } = useFocus({ autoFocus });
+    return h(Text, null, `${label}:${isFocused ? "Y" : "N"}`);
+  }
+  function Appy() {
+    useFocusManager();
+    return h(React.Fragment, null, h(Item, { label: "a", autoFocus: true }), h(Item, { label: "b" }));
+  }
+  const inst = render(h(Appy), { stdout, exitOnCtrlC: false });
+  inst.unmount();
+  const out = stdout.text();
+  assert.ok(out.includes("a:") && out.includes("b:"), "focusable items rendered");
 }
 
 console.log("ok - Ink-compatible API renders through the streaming core");

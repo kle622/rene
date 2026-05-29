@@ -13,6 +13,28 @@ import {
   StdinContext,
   StdoutContext,
 } from "./contexts.js";
+import { useInput, type Key } from "./hooks.js";
+
+/** Handles Tab / Shift+Tab to cycle focus. Rendered inside the providers so its
+ *  `useInput` sees the live stdin context; inert unless focus is enabled and at
+ *  least one focusable is registered (so it never holds the process open). */
+function FocusController(props: {
+  focusNext: () => void;
+  focusPrevious: () => void;
+  isActive: boolean;
+}): null {
+  useInput(
+    (_input: string, key: Key) => {
+      if (key.tab && key.shift) {
+        props.focusPrevious();
+      } else if (key.tab) {
+        props.focusNext();
+      }
+    },
+    { isActive: props.isActive },
+  );
+  return null;
+}
 
 export type AppProps = {
   children: ReactNode;
@@ -32,6 +54,7 @@ export function App(props: AppProps) {
 
   const [focusables, setFocusables] = useState<Array<{ id: string; isActive: boolean }>>([]);
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
+  const [focusEnabled, setFocusEnabled] = useState(true);
 
   const appValue = useMemo(() => ({ exit: onExit }), [onExit]);
 
@@ -69,8 +92,8 @@ export function App(props: AppProps) {
       },
       activate: () => {},
       deactivate: () => {},
-      enableFocus: () => {},
-      disableFocus: () => {},
+      enableFocus: () => setFocusEnabled(true),
+      disableFocus: () => setFocusEnabled(false),
       focusNext: () => {
         setActiveId((current) => {
           const ids = focusables.map((f) => f.id);
@@ -104,7 +127,16 @@ export function App(props: AppProps) {
         createElement(
           StdinContext.Provider,
           { value: stdinValue },
-          createElement(FocusContext.Provider, { value: focusValue }, children),
+          createElement(
+            FocusContext.Provider,
+            { value: focusValue },
+            createElement(FocusController, {
+              focusNext: focusValue.focusNext,
+              focusPrevious: focusValue.focusPrevious,
+              isActive: focusEnabled && focusables.length > 0,
+            }),
+            children,
+          ),
         ),
       ),
     ),
