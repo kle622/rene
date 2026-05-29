@@ -53,6 +53,23 @@ function renderLines(node: DOMElement): string[] {
   return lines;
 }
 
+/** Lines produced by a single node, dispatching on its kind. */
+function linesOf(node: DOMNode): string[] {
+  if (node.nodeName === "#text") {
+    return [node.nodeValue];
+  }
+  if (node.nodeName === "ink-text" || node.nodeName === "ink-virtual-text") {
+    return [squashText(node)];
+  }
+  if (node.nodeName === "ink-box") {
+    if (node.style.display === "none") {
+      return [];
+    }
+    return renderLines(node);
+  }
+  return [];
+}
+
 /** Render the root, separating static content from the dynamic frame. */
 export function renderToOutput(root: DOMElement): Rendered {
   const staticLines: string[] = [];
@@ -60,11 +77,9 @@ export function renderToOutput(root: DOMElement): Rendered {
 
   for (const child of root.childNodes) {
     if (child.nodeName !== "#text" && child.staticNode) {
-      staticLines.push(...renderLines(child));
-    } else if (child.nodeName === "#text") {
-      dynamicLines.push(child.nodeValue);
+      staticLines.push(...linesOf(child));
     } else {
-      dynamicLines.push(...renderLines(child));
+      dynamicLines.push(...linesOf(child));
     }
   }
 
