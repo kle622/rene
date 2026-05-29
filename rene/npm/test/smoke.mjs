@@ -87,6 +87,21 @@ function fakeStdout(columns = 40, rows = 10) {
   assert.ok(!out.includes(String.fromCharCode(27)), "debug output has no ANSI escapes");
 }
 
+// 6b. Nested <Text> styles each span independently.
+{
+  const ESC = String.fromCharCode(27);
+  const stdout = fakeStdout();
+  const inst = render(
+    h(Text, { color: "red" }, "a", h(Text, { color: "blue" }, "b"), "c"),
+    { stdout, exitOnCtrlC: false },
+  );
+  inst.unmount();
+  const out = stdout.text();
+  assert.ok(out.includes(`${ESC}[0;31ma`), "outer span red");
+  assert.ok(out.includes(`${ESC}[0;34mb`), "nested span blue");
+  assert.ok(out.includes(`${ESC}[0;31mc`), "back to outer red");
+}
+
 // 7. Focus hooks integrate without throwing and render output.
 {
   const stdout = fakeStdout();

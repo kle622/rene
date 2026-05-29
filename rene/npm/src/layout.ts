@@ -236,6 +236,49 @@ function buildNode(node: DOMElement): YogaNode {
   return yn;
 }
 
+/** Merge a child `<Text>` style over its parent's: colors override when set,
+ *  boolean attributes accumulate (so nested bold+italic both apply). */
+function mergeStyle(parent: Styles, child: Styles): Styles {
+  return {
+    color: child.color ?? parent.color,
+    backgroundColor: child.backgroundColor ?? parent.backgroundColor,
+    dimColor: parent.dimColor || child.dimColor,
+    bold: parent.bold || child.bold,
+    italic: parent.italic || child.italic,
+    underline: parent.underline || child.underline,
+    strikethrough: parent.strikethrough || child.strikethrough,
+    inverse: parent.inverse || child.inverse,
+    wrap: child.wrap ?? parent.wrap,
+  };
+}
+
+/** Walk a text element into a flat list of `{ g, sgr }` graphemes, where each
+ *  nested `<Text>`'s style merges over its parent — so a `<Text color="red">`
+ *  containing a `<Text color="blue">` styles each span correctly. The
+ *  concatenation of `g` equals `squashText(node)`, so a position walk can map
+ *  these SGR codes onto the wrapped output without changing the wrap. */
+function styledGraphemes(node: DOMNode, parentStyle: Styles): Array<{ g: string; sgr: string }> {
+  if (node.nodeName === "#text") {
+    const sgr = styleToOpen(parentStyle);
+    return [...SEGMENTER.segment(node.nodeValue)].map((s) => ({ g: s.segment, sgr }));
+  }
+  if (node.nodeName === "ink-text" || node.nodeName === "ink-virtual-text") {
+    const effective = mergeStyle(parentStyle, node.style);
+    if (typeof node.internal_transform === "function") {
+      // A Transform rewrites the whole subtree's text; treat it as one styled
+      // run (per-span styling inside a Transform is not meaningful).
+      const sgr = styleToOpen(effective);
+      return [...SEGMENTER.segment(squashText(node))].map((s) => ({ g: s.segment, sgr }));
+    }
+    const out: Array<{ g: string; sgr: string }> = [];
+    for (const child of node.childNodes) {
+      out.push(...styledGraphemes(child, effective));
+    }
+    return out;
+  }
+  return [];
+}
+
 /** A painted cell: a grapheme (`""` marks a wide-glyph continuation) plus the
  *  SGR open code that styles it (`""` = default). */
 type GridCell = { ch: string; sgr: string };
@@ -317,9 +360,24 @@ function paint(node: DOMElement, offsetX: number, offsetY: number, grid: Grid): 
       wrapMode && wrapMode !== "wrap"
         ? text.split("\n").map((l) => truncate(l, width, wrapMode))
         : wrapText(text, width);
-    const sgr = styleToOpen(node.style);
+
+    // Per-span styling: walk the styled graphemes alongside the wrapped output,
+    // assigning each visible grapheme its span's SGR. The text content still
+    // comes from wrapText (so wrap stays consistent with the measure function);
+    // SGR is best-effort metadata layered on top.
+    const spans = styledGraphemes(node, {});
+    let si = 0;
+    const baseLeft = Math.round(left);
+    const baseTop = Math.round(top);
     for (let i = 0; i < lines.length; i += 1) {
-      writeText(grid, Math.round(left), Math.round(top) + i, lines[i], sgr);
+      let col = baseLeft;
+      for (const { segment } of SEGMENTER.segment(lines[i])) {
+        while (si < spans.length && spans[si].g !== segment) si += 1;
+        const sgr = si < spans.length ? spans[si].sgr : "";
+        if (si < spans.length) si += 1;
+        writeText(grid, col, baseTop + i, segment, sgr);
+        col += stringWidth(segment);
+      }
     }
     return;
   }
