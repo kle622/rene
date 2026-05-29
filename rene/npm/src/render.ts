@@ -174,9 +174,20 @@ export function render(tree: ReactNode, options: RenderOptions = {}): Instance {
     stdout.on("resize", onResize);
   }
 
+  // Commit a tree, surfacing a synchronous render error by unmounting and
+  // rejecting waitUntilExit() (the sync root throws out of updateContainer when
+  // a component throws with no error boundary).
+  function commit(node: ReactNode | null): void {
+    try {
+      reconciler.updateContainer(node, root, null, () => {});
+    } catch (error) {
+      instance.unmount(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
   const instance: Instance = {
     rerender(node: ReactNode) {
-      reconciler.updateContainer(wrap(node), root, null, () => {});
+      commit(wrap(node));
     },
     unmount(error?: Error | number | null) {
       if (isUnmounted) {
@@ -184,7 +195,11 @@ export function render(tree: ReactNode, options: RenderOptions = {}): Instance {
       }
       isUnmounted = true;
       restoreConsole();
-      reconciler.updateContainer(null, root, null, () => {});
+      try {
+        reconciler.updateContainer(null, root, null, () => {});
+      } catch {
+        /* tree may be in an error state; ignore unmount errors */
+      }
       if (typeof stdout.off === "function") {
         stdout.off("resize", onResize);
       }
@@ -214,6 +229,6 @@ export function render(tree: ReactNode, options: RenderOptions = {}): Instance {
   };
 
   patchConsole();
-  reconciler.updateContainer(wrap(tree), root, null, () => {});
+  commit(wrap(tree));
   return instance;
 }

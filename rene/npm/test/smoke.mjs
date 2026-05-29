@@ -119,4 +119,20 @@ function fakeStdout(columns = 40, rows = 10) {
   assert.ok(out.includes("a:") && out.includes("b:"), "focusable items rendered");
 }
 
+// 8. A render error rejects waitUntilExit().
+{
+  const stdout = fakeStdout();
+  function Boom() {
+    throw new Error("kaboom");
+  }
+  const inst = render(h(Boom), { stdout, exitOnCtrlC: false });
+  let rejected = false;
+  try {
+    await inst.waitUntilExit();
+  } catch (e) {
+    rejected = /kaboom/.test(e.message);
+  }
+  assert.ok(rejected, "render error should reject waitUntilExit");
+}
+
 console.log("ok - Ink-compatible API renders through the streaming core");
