@@ -7,6 +7,10 @@
     "type": "git",
     "url": "https://github.com/kle622/rene.git"
   },
+  "keywords": ["ink", "terminal", "react", "cli", "tui", "renderer", "ansi", "streaming"],
+  "engines": {
+    "node": ">=18"
+  },
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -36,7 +40,8 @@
     "build": "napi build --platform --release --cargo-cwd ../crates/rene-node --js binding.cjs --dts binding.d.ts && npm run build:ts",
     "build:debug": "napi build --platform --cargo-cwd ../crates/rene-node --js binding.cjs --dts binding.d.ts && npm run build:ts",
     "build:ts": "tsc -p tsconfig.json",
-    "test": "node test/smoke.mjs && node test/unit.mjs && node test/integration.mjs"
+    "test": "node test/smoke.mjs && node test/unit.mjs && node test/integration.mjs",
+    "prepublishOnly": "npm run build"
   },
   "dependencies": {
     "react": ">=18",
