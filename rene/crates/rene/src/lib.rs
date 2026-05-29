@@ -31,7 +31,7 @@ pub mod style;
 use std::collections::VecDeque;
 
 use glyph::GlyphPool;
-use grid::{Cell, Grid, ScreenCell};
+use grid::{Cell, Grid, Rows, ScreenCell};
 use style::Style;
 
 /// Terminal capability flags supplied at construction time.
@@ -77,9 +77,16 @@ pub struct Renderer {
     /// Persistent glyph pool. Interning is stable across frames so dynamic-block
     /// cells can be compared between flushes by value (cluster ids match).
     pool: GlyphPool,
-    /// The cells currently painted in the dynamic block, as last flushed. The
-    /// next flush diffs the new dynamic block against this to emit only changes.
-    prev_dynamic: Vec<Vec<Cell>>,
+    /// Reusable flat buffers, cleared and refilled each flush so steady-state
+    /// streaming performs no per-frame row allocation. `dyn_front` holds the
+    /// dynamic block currently on screen (diffed against next frame);
+    /// `dyn_back` is scratch for the new dynamic block (swapped each flush);
+    /// `perm_buf` holds the freshly-completed transcript rows; `body_buf` is the
+    /// output byte scratch.
+    perm_buf: Rows,
+    dyn_front: Rows,
+    dyn_back: Rows,
+    body_buf: Vec<u8>,
     /// Rows the dynamic block currently occupies on the physical terminal.
     dynamic_rows_on_screen: usize,
     /// A resize happened since the last flush; the next flush fully redraws.
@@ -98,7 +105,10 @@ impl Renderer {
             committed: VecDeque::new(),
             live: String::new(),
             pool: GlyphPool::new(),
-            prev_dynamic: Vec::new(),
+            perm_buf: Rows::new(),
+            dyn_front: Rows::new(),
+            dyn_back: Rows::new(),
+            body_buf: Vec::new(),
             dynamic_rows_on_screen: 0,
             pending_resize: false,
         }
@@ -167,10 +177,15 @@ impl Renderer {
     /// interns grapheme clusters into a frame-local pool that is resolved
     /// immediately, so the snapshot owns all of its text.
     pub fn screen(&self) -> Vec<Vec<ScreenCell>> {
+        // `screen()` is `&self` and not on the per-frame hot path, so it lays
+        // out into local buffers against a frame-local pool.
         let mut pool = GlyphPool::new();
-        let committed = self.render_lines(self.committed.iter(), &mut pool);
-        let perm = self.render_lines(self.pending_lines.iter(), &mut pool);
-        let dynamic = self.render_dynamic(&mut pool);
+        let mut committed = Rows::new();
+        self.render_lines_into(&mut committed, self.committed.iter(), &mut pool);
+        let mut perm = Rows::new();
+        self.render_lines_into(&mut perm, self.pending_lines.iter(), &mut pool);
+        let mut dynamic = Rows::new();
+        self.render_dynamic_into(&mut dynamic, &mut pool);
 
         let total = committed.len() + perm.len() + dynamic.len();
         let combined = committed.iter().chain(perm.iter()).chain(dynamic.iter());
@@ -186,26 +201,35 @@ impl Renderer {
     /// Produce the bytes to write to the terminal to realize all changes since
     /// the last flush, then commit the transcript lines emitted this round.
     pub fn flush(&mut self) -> Vec<u8> {
-        // Borrow the persistent pool out so layout can intern into it while we
-        // also read `&self`; it is restored before returning.
+        // Take the persistent pool and the reusable flat buffers out of `self`
+        // so we can fill them while reading `&self`; all are restored before
+        // returning. `clear()` keeps each buffer's allocation, so steady-state
+        // streaming does no per-frame row allocation.
         let mut pool = std::mem::take(&mut self.pool);
-        let perm = self.render_lines(self.pending_lines.iter(), &mut pool);
-        let dynamic = self.render_dynamic(&mut pool);
+        let mut perm = std::mem::take(&mut self.perm_buf);
+        let mut back = std::mem::take(&mut self.dyn_back);
+        let front = std::mem::take(&mut self.dyn_front); // previous frame's dynamic block
+        let mut body = std::mem::take(&mut self.body_buf);
+        perm.clear();
+        back.clear();
+        body.clear();
 
-        let mut body: Vec<u8> = Vec::new();
+        self.render_lines_into(&mut perm, self.pending_lines.iter(), &mut pool);
+        self.render_dynamic_into(&mut back, &mut pool);
 
         if self.pending_resize {
-            let committed = self.render_lines(self.committed.iter(), &mut pool);
-            self.emit_full_redraw(&committed, &perm, &dynamic, &pool, &mut body);
+            let mut committed = Rows::new();
+            self.render_lines_into(&mut committed, self.committed.iter(), &mut pool);
+            self.emit_full_redraw(&committed, &perm, &back, &pool, &mut body);
         } else if !perm.is_empty() || self.dynamic_rows_on_screen == 0 {
             // A transcript scroll (perm lines push everything up) or the first
             // paint: erase any old dynamic block, emit the permanent lines, and
             // repaint the dynamic block in full.
-            self.emit_incremental(&perm, &dynamic, &pool, &mut body);
+            self.emit_incremental(&perm, &back, &pool, &mut body);
         } else {
             // Pure dynamic-block update in place: diff against the previous
             // frame and emit only the cells that changed.
-            self.emit_diff(&dynamic, &pool, &mut body);
+            self.emit_diff(&front, &back, &pool, &mut body);
         }
 
         // Commit: flushed transcript lines join history as raw text; the dynamic
@@ -214,28 +238,32 @@ impl Renderer {
             self.committed.push_back(line);
         }
         self.trim_history();
-        // Kept equal to `prev_dynamic.len()` so the diff path's cursor math is
-        // consistent. (Assumes the dynamic block fits within the viewport; a
-        // live region taller than the screen is an unsupported edge for now.)
-        self.dynamic_rows_on_screen = dynamic.len();
-        self.prev_dynamic = dynamic;
+        self.dynamic_rows_on_screen = back.len();
         self.pending_resize = false;
+
+        // Swap: the new dynamic block becomes the front (compared next frame);
+        // the old front's buffer is recycled as the next scratch.
+        self.dyn_front = back;
+        self.dyn_back = front;
+        self.perm_buf = perm;
         self.pool = pool;
 
         // Wrap in synchronized output so the terminal swaps the frame atomically
-        // (no tearing). Skip the wrapper when there is nothing to write.
-        if body.is_empty() {
-            return body;
-        }
-        let mut out = Vec::with_capacity(body.len() + 16);
-        if self.caps.synchronized_output {
+        // (no tearing). The payload Vec is the one unavoidable per-frame
+        // allocation (ownership transfers to the caller); the scratch is reused.
+        let result = if body.is_empty() {
+            Vec::new()
+        } else if self.caps.synchronized_output {
+            let mut out = Vec::with_capacity(body.len() + 16);
             ansi::begin_sync(&mut out);
-        }
-        out.extend_from_slice(&body);
-        if self.caps.synchronized_output {
+            out.extend_from_slice(&body);
             ansi::end_sync(&mut out);
-        }
-        out
+            out
+        } else {
+            body.clone()
+        };
+        self.body_buf = body;
+        result
     }
 
     // --- internals ---
@@ -244,19 +272,13 @@ impl Renderer {
     /// completed transcript lines (which scroll into permanent history), then
     /// redraw the dynamic block. Leaves the cursor at the end of the last
     /// dynamic row, or on a fresh line when the dynamic block is empty.
-    fn emit_incremental(
-        &self,
-        perm: &[Vec<Cell>],
-        dynamic: &[Vec<Cell>],
-        pool: &GlyphPool,
-        out: &mut Vec<u8>,
-    ) {
+    fn emit_incremental(&self, perm: &Rows, dynamic: &Rows, pool: &GlyphPool, out: &mut Vec<u8>) {
         if self.dynamic_rows_on_screen > 0 {
             ansi::cr(out);
             ansi::cursor_up(out, (self.dynamic_rows_on_screen - 1) as u32);
             ansi::erase_below(out);
         }
-        for row in perm {
+        for row in perm.iter() {
             layout::render_row_text(row, pool, out);
             ansi::crlf(out);
         }
@@ -275,15 +297,13 @@ impl Renderer {
     ///
     /// On entry the cursor rests on the last row of the previous dynamic block
     /// (the standing invariant); on exit it is returned there.
-    fn emit_diff(&self, new: &[Vec<Cell>], pool: &GlyphPool, out: &mut Vec<u8>) {
-        let prev = &self.prev_dynamic;
-        let prev_rows = self.dynamic_rows_on_screen;
+    fn emit_diff(&self, prev: &Rows, new: &Rows, pool: &GlyphPool, out: &mut Vec<u8>) {
+        let prev_rows = prev.len();
         let overlap = prev_rows.min(new.len());
 
         // An entirely unchanged frame writes nothing at all.
         let changed = new.len() != prev_rows
-            || (0..overlap)
-                .any(|r| !cells_equal(prev.get(r).map(Vec::as_slice).unwrap_or(&[]), &new[r]));
+            || (0..overlap).any(|r| !cells_equal(prev.row(r), new.row(r)));
         if !changed {
             return;
         }
@@ -298,9 +318,9 @@ impl Renderer {
         };
 
         // Diff rows present in both the old and new block.
-        for (r, n_row) in new.iter().enumerate().take(overlap) {
-            let p = prev.get(r).map(Vec::as_slice).unwrap_or(&[]);
-            let n = n_row.as_slice();
+        for r in 0..overlap {
+            let p = prev.row(r);
+            let n = new.row(r);
             if cells_equal(p, n) {
                 continue;
             }
@@ -311,9 +331,9 @@ impl Renderer {
             // The block grew: append the extra rows below with real newlines so
             // the terminal scrolls them into existence (cursor-down won't).
             cur.move_to(out, prev_rows.saturating_sub(1), 0);
-            for row in new.iter().skip(prev_rows) {
+            for r in prev_rows..new.len() {
                 ansi::crlf(out);
-                layout::render_row_text(row, pool, out);
+                layout::render_row_text(new.row(r), pool, out);
             }
             cur.row = new.len() - 1;
         } else if new.len() < prev_rows {
@@ -337,9 +357,9 @@ impl Renderer {
     /// trust the prior geometry.
     fn emit_full_redraw(
         &self,
-        committed: &[Vec<Cell>],
-        perm: &[Vec<Cell>],
-        dynamic: &[Vec<Cell>],
+        committed: &Rows,
+        perm: &Rows,
+        dynamic: &Rows,
         pool: &GlyphPool,
         out: &mut Vec<u8>,
     ) {
@@ -347,23 +367,24 @@ impl Renderer {
         ansi::cursor_home(out);
 
         let total = committed.len() + perm.len() + dynamic.len();
-        let combined: Vec<&Vec<Cell>> = committed
+        let skip = total.saturating_sub(self.height);
+        let mut first = true;
+        for row in committed
             .iter()
             .chain(perm.iter())
             .chain(dynamic.iter())
-            .collect();
-        let skip = total.saturating_sub(self.height);
-        let visible = &combined[skip..];
-        for (i, row) in visible.iter().enumerate() {
-            if i > 0 {
+            .skip(skip)
+        {
+            if !first {
                 ansi::crlf(out);
             }
             layout::render_row_text(row, pool, out);
+            first = false;
         }
     }
 
-    /// Render the dynamic block: the open transcript line (if any) followed by
-    /// the live region (if any).
+    /// Render the dynamic block into `rows`: the open transcript line (if any)
+    /// followed by the live region (if any).
     ///
     /// When both are empty the block is a single blank row: that row is the
     /// cursor's own line. A completed transcript line ends in `\n`, which leaves
@@ -372,36 +393,28 @@ impl Renderer {
     /// terminal shows (and the line scrolls up to make room for it at the
     /// bottom). Omitting this row desynchronizes `screen()` from the terminal at
     /// the scroll boundary.
-    fn render_dynamic(&self, pool: &mut GlyphPool) -> Vec<Vec<Cell>> {
-        let mut rows = Vec::new();
+    fn render_dynamic_into(&self, rows: &mut Rows, pool: &mut GlyphPool) {
         if !self.open_line.is_empty() {
-            rows.append(&mut layout::layout_line(
-                &self.open_line,
-                self.width,
-                Style::new(),
-                pool,
-            ));
+            layout::layout_line_into(rows, &self.open_line, self.width, Style::new(), pool);
         }
         if !self.live.is_empty() {
-            rows.append(&mut layout::layout_text(&self.live, self.width, Style::new(), pool));
+            layout::layout_text_into(rows, &self.live, self.width, Style::new(), pool);
         }
         if rows.is_empty() {
-            rows.push(Vec::new());
+            rows.begin_row(); // the cursor's own (blank) line
         }
-        rows
     }
 
-    /// Render a sequence of completed logical lines to physical rows.
-    fn render_lines<'a>(
+    /// Render a sequence of completed logical lines into `rows`.
+    fn render_lines_into<'a>(
         &self,
+        rows: &mut Rows,
         lines: impl Iterator<Item = &'a String>,
         pool: &mut GlyphPool,
-    ) -> Vec<Vec<Cell>> {
-        let mut rows = Vec::new();
+    ) {
         for line in lines {
-            rows.append(&mut layout::layout_line(line, self.width, Style::new(), pool));
+            layout::layout_line_into(rows, line, self.width, Style::new(), pool);
         }
-        rows
     }
 
     /// Keep committed history bounded to the viewport height (in logical lines,

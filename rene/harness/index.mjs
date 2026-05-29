@@ -146,7 +146,6 @@ function resizeMidstream(cols, rows) {
 
 function memoryRun(cols, rows, iterations) {
   const rene = new Rene(cols, rows, CAPS);
-  const term = new Terminal(cols, rows);
   const frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
   const sample = () => {
     if (global.gc) {
@@ -157,18 +156,20 @@ function memoryRun(cols, rows, iterations) {
     return { rss: m.rss, heap: m.heapUsed, external: m.external };
   };
 
-  // Warm up so the baseline reflects steady-state allocator/heap size, not the
-  // cold start — then any further growth over the run is a genuine leak signal.
+  // Measure Rene in isolation: drive append/setLive/flush and discard the
+  // bytes. (Feeding a terminal emulator here would measure the harness's own
+  // Intl.Segmenter/string-width churn, not Rene.) Warm up first so the baseline
+  // is steady-state; further growth over the run is then a genuine leak signal.
   for (let i = 0; i < 2000; i += 1) {
     rene.append(`warm ${i}\n`);
     rene.setLive(`${frames[i % frames.length]} warmup`);
-    term.write(rene.flush());
+    rene.flush();
   }
   const before = sample();
   for (let i = 0; i < iterations; i += 1) {
     rene.append(`stream ${i}: lorem ipsum dolor sit amet\n`);
     rene.setLive(`${frames[i % frames.length]} ${i}/${iterations}`);
-    term.write(rene.flush());
+    rene.flush();
   }
   const after = sample();
   return {
