@@ -94,6 +94,26 @@ test("Static content separates from dynamic", () => {
   assert.strictEqual(output, "status");
 });
 
+test("Static is detected anywhere in the tree (not just root)", () => {
+  const root = createNode("ink-root");
+  const outer = createNode("ink-box");
+  outer.style = { flexDirection: "column" };
+  const staticBox = createNode("ink-box");
+  staticBox.staticNode = staticBox; // a <Static> nested inside a Box
+  const item = createNode("ink-text");
+  appendChildNode(item, createTextNode("log"));
+  appendChildNode(staticBox, item);
+  const dyn = createNode("ink-text");
+  appendChildNode(dyn, createTextNode("dyn"));
+  appendChildNode(outer, staticBox);
+  appendChildNode(outer, dyn);
+  appendChildNode(root, outer);
+
+  const { staticLines, output } = renderToOutput(root, 20);
+  assert.deepStrictEqual(staticLines, ["log"]);
+  assert.strictEqual(output, "dyn"); // static excluded from dynamic flow
+});
+
 // --- components map to the expected host tree ---
 
 test("Text maps to an ink-text element carrying style", () => {

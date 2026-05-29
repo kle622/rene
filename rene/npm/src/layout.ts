@@ -238,6 +238,9 @@ function buildNode(node: DOMElement): YogaNode {
     if (child.style.display === "none") {
       continue;
     }
+    if (child.staticNode) {
+      continue; // <Static> is laid out separately (-> transcript), not in flow
+    }
     const childYoga = buildNode(child);
     yn.insertChild(childYoga, index);
     index += 1;
