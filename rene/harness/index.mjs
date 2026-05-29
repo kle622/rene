@@ -11,6 +11,7 @@
 
 import { performance } from "node:perf_hooks";
 import { RenderCore as Rene } from "../npm/dist/core.js";
+import * as reneApi from "../npm/dist/index.js";
 import { Terminal, diffGrids } from "./terminal.mjs";
 
 const CAPS = { synchronizedOutput: true };
@@ -213,7 +214,48 @@ function memoryRun(cols, rows, iterations) {
 
 const delay = (ms) => new Promise((res) => setTimeout(res, ms));
 
-async function tryInkComparison(cols, rows) {
+function fakeStdoutFor(cols, rows) {
+  const chunks = [];
+  const stdout = {
+    columns: cols,
+    rows,
+    isTTY: true,
+    write: (s) => {
+      chunks.push(typeof s === "string" ? s : Buffer.from(s).toString("utf8"));
+      return true;
+    },
+    on: () => stdout,
+    off: () => stdout,
+    once: () => stdout,
+    emit: () => false,
+    removeListener: () => stdout,
+    getColorDepth: () => 1,
+  };
+  return { stdout, chunks };
+}
+
+// Render an app through a renderer to a fake stdout, then parse the emitted
+// bytes into the visible grid rows. Snapshots before unmount (unmount clears).
+async function driveToRows(renderFn, element, cols, rows) {
+  const { stdout, chunks } = fakeStdoutFor(cols, rows);
+  const inst = renderFn(element, { stdout, patchConsole: false, exitOnCtrlC: false });
+  await delay(120); // Ink flushes on a throttle; Rene is synchronous (harmless wait)
+  const term = new Terminal(cols, rows);
+  term.write(chunks.join(""));
+  const result = term.rowTexts();
+  try {
+    inst.unmount();
+  } catch {
+    /* ignore */
+  }
+  await delay(20);
+  return result;
+}
+
+// Drive the *same* scene through Ink and Rene and diff the visible result.
+// The terminal emulator strips SGR, so this asserts layout/text parity (color
+// parity is covered by the unit/integration tests on the byte stream).
+async function inkParityCheck(cols, rows) {
   let ink, React;
   try {
     ink = await import("ink");
@@ -221,67 +263,70 @@ async function tryInkComparison(cols, rows) {
   } catch {
     return { available: false };
   }
+  const h = React.createElement;
 
-  try {
-    // Capture Ink's output to a fake stdout. The extra props keep Ink's TTY
-    // probing happy in a headless process.
-    const chunks = [];
-    const fakeStdout = {
-      columns: cols,
-      rows,
-      isTTY: true,
-      write: (s) => {
-        chunks.push(s);
-        return true;
-      },
-      on: () => fakeStdout,
-      off: () => fakeStdout,
-      once: () => fakeStdout,
-      emit: () => false,
-      removeListener: () => fakeStdout,
-      getColorDepth: () => 1,
-    };
+  // Each scene is built from whichever library's components are passed in, so
+  // Ink and Rene render structurally identical trees.
+  const scenes = [
+    {
+      name: "text-column",
+      build: ({ Box, Text }) =>
+        h(Box, { flexDirection: "column" }, h(Text, null, "one"), h(Text, null, "two"), h(Text, null, "three")),
+    },
+    {
+      name: "row",
+      build: ({ Box, Text }) =>
+        h(Box, { flexDirection: "row" }, h(Text, null, "a "), h(Text, null, "b "), h(Text, null, "c")),
+    },
+    {
+      name: "padding",
+      build: ({ Box, Text }) => h(Box, { paddingLeft: 4, paddingTop: 1 }, h(Text, null, "indented")),
+    },
+    {
+      name: "flex-grow",
+      build: ({ Box, Text }) =>
+        h(Box, { flexDirection: "row", width: 12 }, h(Text, null, "L"), h(Box, { flexGrow: 1 }), h(Text, null, "R")),
+    },
+    {
+      name: "border",
+      build: ({ Box, Text }) => h(Box, { borderStyle: "round", width: 14 }, h(Text, null, "hi")),
+    },
+    {
+      name: "nested-color",
+      build: ({ Box, Text }) =>
+        h(Box, null, h(Text, { color: "green" }, "ok "), h(Text, { color: "red" }, "err")),
+    },
+  ];
 
-    const logs = ["build started", "compiling module a", "compiling module b", "linking"];
-    const status = "done in 1.2s";
-
-    const { render, Box, Text, Static } = ink;
-    const h = React.createElement;
-    const app = h(
-      Box,
-      { flexDirection: "column" },
-      h(Static, { items: logs }, (item) => h(Text, { key: item }, item)),
-      h(Text, null, status),
-    );
-
-    // Render, give Ink a beat to flush to our stream, then unmount. The real
-    // timers keep the event loop alive so we never abandon this mid-await.
-    const instance = render(app, { stdout: fakeStdout, patchConsole: false, exitOnCtrlC: false });
-    await delay(150);
-    instance.unmount();
-    await delay(50);
-
-    if (chunks.length === 0) {
-      return { available: true, note: "Ink produced no output through the fake stdout (headless integration incomplete)" };
+  const results = [];
+  for (const scene of scenes) {
+    try {
+      const inkRows = await driveToRows(
+        (el, opts) => ink.render(el, opts),
+        scene.build({ Box: ink.Box, Text: ink.Text }),
+        cols,
+        rows,
+      );
+      const reneRows = await driveToRows(
+        (el, opts) => reneApi.render(el, opts),
+        scene.build({ Box: reneApi.Box, Text: reneApi.Text }),
+        cols,
+        rows,
+      );
+      const limit = Math.max(inkRows.length, reneRows.length);
+      let mismatch = -1;
+      for (let i = 0; i < limit; i += 1) {
+        if ((inkRows[i] ?? "") !== (reneRows[i] ?? "")) {
+          mismatch = i;
+          break;
+        }
+      }
+      results.push({ name: scene.name, match: mismatch === -1, mismatch, inkRows, reneRows });
+    } catch (err) {
+      results.push({ name: scene.name, error: err.message });
     }
-
-    const inkTerm = new Terminal(cols, rows);
-    inkTerm.write(chunks.join(""));
-
-    // Equivalent Rene scene.
-    const rene = new Rene(cols, rows, CAPS);
-    for (const line of logs) rene.append(`${line}\n`);
-    rene.setLive(status);
-    const reneTerm = new Terminal(cols, rows);
-    reneTerm.write(rene.flush());
-
-    const inkRows = inkTerm.rowTexts();
-    const reneRows = reneTerm.rowTexts();
-    const mismatch = inkRows.findIndex((t, i) => t !== (reneRows[i] ?? ""));
-    return { available: true, match: mismatch === -1, mismatchRow: mismatch, inkRows, reneRows };
-  } catch (err) {
-    return { available: true, error: err.message };
   }
+  return { available: true, results };
 }
 
 // --- main ---
@@ -349,20 +394,25 @@ async function main() {
     );
   }
 
-  console.log("\n=== Ink comparison (visible result parity) ===\n");
-  const ink = await tryInkComparison(cols, rows);
+  console.log("\n=== Ink parity (same app through Ink and Rene, diff visible grid) ===\n");
+  const ink = await inkParityCheck(cols, rows);
   if (!ink.available) {
     console.log("Ink not installed (optional) — skipping. `npm install` in harness/ to enable.");
-  } else if (ink.error) {
-    console.log(`Ink comparison errored (logged, not fatal): ${ink.error}`);
-  } else if (ink.note) {
-    console.log(`Ink comparison: ${ink.note}`);
-  } else if (ink.match) {
-    console.log("Ink parity: MATCH — Rene's visible result equals Ink's for the static-log + status scene.");
   } else {
-    console.log(`Ink parity: DIFF at row ${ink.mismatchRow} (logged as a finding, not yet a hard failure):`);
-    console.log("  ink :", JSON.stringify(ink.inkRows));
-    console.log("  rene:", JSON.stringify(ink.reneRows));
+    let matched = 0;
+    for (const r of ink.results) {
+      if (r.error) {
+        console.log(`  ${pad(r.name, 16)} ERROR (non-fatal): ${r.error}`);
+      } else if (r.match) {
+        matched += 1;
+        console.log(`  ${pad(r.name, 16)} MATCH`);
+      } else {
+        console.log(`  ${pad(r.name, 16)} DIFF at row ${r.mismatch}`);
+        console.log(`      ink : ${JSON.stringify(r.inkRows)}`);
+        console.log(`      rene: ${JSON.stringify(r.reneRows)}`);
+      }
+    }
+    console.log(`\n  ${matched}/${ink.results.length} scenes match Ink's visible result.`);
   }
 
   console.log("\nAll Rene self-consistency scenarios passed.\n");
