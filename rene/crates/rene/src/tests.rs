@@ -1,0 +1,151 @@
+//! Behavioral tests for the renderer: transcript, live region, flush bytes,
+//! scrolling, and resize.
+
+use super::*;
+
+/// Capabilities with synchronized output disabled, to keep flush bytes minimal
+/// and readable in assertions.
+fn plain() -> Caps {
+    Caps {
+        synchronized_output: false,
+    }
+}
+
+/// The visible text of each screen row (blank cells contribute nothing).
+fn row_texts(r: &Renderer) -> Vec<String> {
+    r.screen()
+        .iter()
+        .map(|row| row.iter().map(|c| c.text.as_str()).collect::<String>())
+        .collect()
+}
+
+fn bytes(v: Vec<u8>) -> String {
+    String::from_utf8(v).unwrap()
+}
+
+#[test]
+fn completed_lines_show_top_aligned() {
+    let mut r = Renderer::new(20, 5, plain());
+    r.append("hello\nworld\n");
+    assert_eq!(row_texts(&r), vec!["hello", "world", "", "", ""]);
+}
+
+#[test]
+fn open_line_streams_before_newline() {
+    let mut r = Renderer::new(20, 3, plain());
+    r.append("abc");
+    assert_eq!(row_texts(&r), vec!["abc", "", ""]);
+    r.append("def\n");
+    // now "abcdef" is a completed line; open line empty
+    assert_eq!(row_texts(&r), vec!["abcdef", "", ""]);
+}
+
+#[test]
+fn live_region_sits_below_transcript() {
+    let mut r = Renderer::new(20, 4, plain());
+    r.append("log line\n");
+    r.set_live("> prompt");
+    assert_eq!(row_texts(&r), vec!["log line", "> prompt", "", ""]);
+}
+
+#[test]
+fn open_line_and_live_stack() {
+    let mut r = Renderer::new(20, 4, plain());
+    r.append("partial");
+    r.set_live("status");
+    assert_eq!(row_texts(&r), vec!["partial", "status", "", ""]);
+}
+
+#[test]
+fn long_transcript_scrolls_to_bottom() {
+    let mut r = Renderer::new(10, 2, plain());
+    r.append("l1\nl2\nl3\n");
+    assert_eq!(row_texts(&r), vec!["l2", "l3"]);
+}
+
+#[test]
+fn live_trailing_newline_adds_blank_row() {
+    let mut r = Renderer::new(10, 3, plain());
+    r.set_live("a\n");
+    assert_eq!(row_texts(&r), vec!["a", "", ""]);
+}
+
+#[test]
+fn flush_emits_completed_line() {
+    let mut r = Renderer::new(20, 3, plain());
+    r.append("hi\n");
+    assert_eq!(bytes(r.flush()), "hi\r\n");
+    // committed: a second flush with no changes writes nothing
+    assert_eq!(bytes(r.flush()), "");
+}
+
+#[test]
+fn flush_draws_then_redraws_live() {
+    let mut r = Renderer::new(20, 3, plain());
+    r.set_live("X");
+    assert_eq!(bytes(r.flush()), "X");
+    // redraw: move to block start (cr, up 0), erase below, repaint
+    r.set_live("Y");
+    assert_eq!(bytes(r.flush()), "\r\x1b[JY");
+}
+
+#[test]
+fn flush_appends_above_live() {
+    let mut r = Renderer::new(20, 4, plain());
+    r.set_live("live");
+    assert_eq!(bytes(r.flush()), "live");
+    // append a transcript line: erase the live block, write the line, redraw live
+    r.append("event\n");
+    assert_eq!(bytes(r.flush()), "\r\x1b[Jevent\r\nlive");
+}
+
+#[test]
+fn synchronized_output_wraps_nonempty_frames() {
+    let mut r = Renderer::new(20, 3, Caps::default());
+    r.append("hi\n");
+    assert_eq!(bytes(r.flush()), "\x1b[?2026hhi\r\n\x1b[?2026l");
+    // empty frame is not wrapped
+    assert_eq!(bytes(r.flush()), "");
+}
+
+#[test]
+fn resize_triggers_full_redraw() {
+    let mut r = Renderer::new(10, 3, plain());
+    r.append("a\nb\n");
+    r.flush();
+    r.set_live("L");
+    r.flush();
+    r.resize(10, 4);
+    assert_eq!(bytes(r.flush()), "\x1b[2J\x1b[Ha\r\nb\r\nL");
+}
+
+#[test]
+fn resize_to_same_dimensions_does_not_full_redraw() {
+    let mut r = Renderer::new(10, 3, plain());
+    r.set_live("x");
+    r.flush();
+    r.resize(10, 3);
+    // Same dimensions: no pending_resize, so the next flush is an ordinary
+    // incremental redraw of the live block — not a `2J` full-screen clear.
+    let out = bytes(r.flush());
+    assert_eq!(out, "\r\x1b[Jx");
+    assert!(!out.contains("\x1b[2J"));
+}
+
+#[test]
+fn long_line_wraps_in_screen() {
+    let mut r = Renderer::new(4, 3, plain());
+    r.append("abcdef\n");
+    // "abcdef" wraps to "abcd" / "ef"
+    assert_eq!(row_texts(&r), vec!["abcd", "ef", ""]);
+}
+
+#[test]
+fn streaming_partial_then_flush_roundtrips_screen() {
+    let mut r = Renderer::new(20, 3, plain());
+    r.append("downloading");
+    r.flush();
+    r.append("...done\n");
+    r.flush();
+    assert_eq!(row_texts(&r), vec!["downloading...done", "", ""]);
+}

@@ -1,23 +1,37 @@
 //! Rene — a streaming-first terminal rendering core.
 //!
 //! Rene models a terminal as an append-only **scrollback transcript** plus a
-//! pinned **live region** that is re-rendered every frame. It produces the
+//! pinned **live region** that is re-rendered every frame, and produces the
 //! escape sequences needed to bring a real terminal from its previous state to
 //! the intended next state while writing as few bytes as possible.
 //!
-//! This crate is split into:
-//! - [`style`] — colors and SGR attributes carried by every cell,
-//! - [`glyph`] — compact, interned cell contents,
-//! - [`grid`] — the flat row-major cell grid and its logical snapshot.
+//! ## Model
 //!
-//! The transcript/live composition and the diffing flush build on these.
+//! - [`Renderer::append`] feeds the transcript. Text up to a `\n` completes a
+//!   transcript line; the trailing remainder is an *open line* still being
+//!   streamed. Completed lines become permanent terminal scrollback on the next
+//!   flush and are never rewritten — this is the streaming win over Ink, which
+//!   re-renders the whole frame every update.
+//! - [`Renderer::set_live`] replaces the live region (input box, status,
+//!   spinner). The live region plus any open transcript line form the *dynamic
+//!   block* at the bottom, which `flush()` erases and redraws each frame.
+//! - [`Renderer::screen`] returns the intended logical grid (the viewport),
+//!   independent of how `flush()` bytes are interpreted by a terminal.
+//!
+//! Crate layout: [`style`], [`glyph`], [`grid`] (the data model), [`layout`]
+//! (text → rows), and [`ansi`] (control-sequence builders).
 
+pub mod ansi;
 pub mod glyph;
 pub mod grid;
+pub mod layout;
 pub mod style;
 
+use std::collections::VecDeque;
+
 use glyph::GlyphPool;
-use grid::{Grid, ScreenCell};
+use grid::{Cell, Grid, ScreenCell};
+use style::Style;
 
 /// Terminal capability flags supplied at construction time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,18 +48,34 @@ impl Default for Caps {
     }
 }
 
-/// The renderer. Constructed with a width, height, and capability set.
-///
-/// Holds the composed viewport grid (`frame`) and the glyph pool that interns
-/// any multi-codepoint clusters appearing in it. Later work populates the frame
-/// from the transcript and live region and diffs it on flush.
+/// The streaming terminal renderer.
 #[derive(Debug)]
 pub struct Renderer {
     width: usize,
     height: usize,
     caps: Caps,
     pool: GlyphPool,
-    frame: Grid,
+
+    // --- transcript ---
+    /// The current incomplete transcript line (no trailing newline yet).
+    open_line: String,
+    /// Completed transcript lines not yet emitted by `flush()`.
+    pending_lines: Vec<String>,
+    /// Rendered rows of already-flushed transcript, bounded to the viewport so
+    /// `screen()` can reconstruct the visible region without retaining all of
+    /// history. Older rows have scrolled out of view and into the terminal's
+    /// own scrollback, which we never rewrite.
+    history_rows: VecDeque<Vec<Cell>>,
+
+    // --- live region ---
+    /// Current live-region content, re-rendered every frame.
+    live: String,
+
+    // --- flush bookkeeping ---
+    /// Rows the dynamic block currently occupies on the physical terminal.
+    dynamic_rows_on_screen: usize,
+    /// A resize happened since the last flush; the next flush fully redraws.
+    pending_resize: bool,
 }
 
 impl Renderer {
@@ -56,7 +86,12 @@ impl Renderer {
             height,
             caps,
             pool: GlyphPool::new(),
-            frame: Grid::new(width, height),
+            open_line: String::new(),
+            pending_lines: Vec::new(),
+            history_rows: VecDeque::new(),
+            live: String::new(),
+            dynamic_rows_on_screen: 0,
+            pending_resize: false,
         }
     }
 
@@ -75,48 +110,218 @@ impl Renderer {
         self.caps
     }
 
-    /// The renderer's intended logical cell grid, one row per viewport row.
+    /// Append content to the scrollback transcript.
     ///
-    /// This is the ground truth for testing: it is the frame the renderer
-    /// *intends* to show, independent of how `flush()` bytes are interpreted by
-    /// a terminal.
+    /// Each `\n` completes the open transcript line; the text after the last
+    /// `\n` extends the open line, which keeps streaming until its own newline
+    /// arrives. A trailing `\r` on a completed line is dropped so `\r\n` input
+    /// behaves like `\n`.
+    pub fn append(&mut self, content: &str) {
+        let mut segs = content.split('\n');
+        // The first segment continues the current open line.
+        if let Some(first) = segs.next() {
+            self.open_line.push_str(first);
+        }
+        for seg in segs {
+            // A newline preceded this segment, so the open line is complete.
+            let mut line = std::mem::take(&mut self.open_line);
+            if line.ends_with('\r') {
+                line.pop();
+            }
+            self.pending_lines.push(line);
+            self.open_line.push_str(seg);
+        }
+    }
+
+    /// Replace the live region with new content.
+    pub fn set_live(&mut self, content: &str) {
+        self.live.clear();
+        self.live.push_str(content);
+    }
+
+    /// Resize the viewport. The next flush fully redraws to the new geometry.
+    pub fn resize(&mut self, width: usize, height: usize) {
+        if width == self.width && height == self.height {
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        self.pending_resize = true;
+        self.trim_history();
+    }
+
+    /// The renderer's intended logical cell grid: the visible viewport.
+    ///
+    /// Composes history, not-yet-flushed transcript lines, the open line, and
+    /// the live region, then takes the bottom `height` rows (top-aligned with
+    /// blank fill until the stream has produced enough rows to scroll).
     pub fn screen(&self) -> Vec<Vec<ScreenCell>> {
-        self.frame.to_screen(&self.pool)
+        let perm = self.render_lines(&self.pending_lines);
+        let dynamic = self.render_dynamic();
+
+        let total = self.history_rows.len() + perm.len() + dynamic.len();
+        let combined = self
+            .history_rows
+            .iter()
+            .chain(perm.iter())
+            .chain(dynamic.iter());
+
+        let mut grid = Grid::new(self.width, self.height);
+        let skip = total.saturating_sub(self.height);
+        for (r, row) in combined.skip(skip).take(self.height).enumerate() {
+            place_row(&mut grid, r, row);
+        }
+        grid.to_screen(&self.pool)
     }
 
-    /// Mutable access to the composed frame grid (used by higher layers).
-    #[allow(dead_code)]
-    pub(crate) fn frame_mut(&mut self) -> &mut Grid {
-        &mut self.frame
+    /// Produce the bytes to write to the terminal to realize all changes since
+    /// the last flush, then commit the transcript lines emitted this round.
+    pub fn flush(&mut self) -> Vec<u8> {
+        let perm = self.render_lines(&self.pending_lines);
+        let dynamic = self.render_dynamic();
+
+        let mut body: Vec<u8> = Vec::new();
+
+        if self.pending_resize {
+            self.emit_full_redraw(&perm, &dynamic, &mut body);
+        } else {
+            self.emit_incremental(&perm, &dynamic, &mut body);
+        }
+
+        // Commit: flushed transcript lines join history; the dynamic block is
+        // now what occupies the bottom of the screen.
+        for row in perm {
+            self.history_rows.push_back(row);
+        }
+        self.trim_history();
+        self.pending_lines.clear();
+        self.dynamic_rows_on_screen = dynamic.len().min(self.height);
+        self.pending_resize = false;
+
+        // Wrap in synchronized output so the terminal swaps the frame atomically
+        // (no tearing). Skip the wrapper when there is nothing to write.
+        if body.is_empty() {
+            return body;
+        }
+        let mut out = Vec::with_capacity(body.len() + 16);
+        if self.caps.synchronized_output {
+            ansi::begin_sync(&mut out);
+        }
+        out.extend_from_slice(&body);
+        if self.caps.synchronized_output {
+            ansi::end_sync(&mut out);
+        }
+        out
     }
 
-    /// Mutable access to the glyph pool (used by higher layers).
-    #[allow(dead_code)]
-    pub(crate) fn pool_mut(&mut self) -> &mut GlyphPool {
-        &mut self.pool
+    // --- internals ---
+
+    /// Incremental update: erase the old dynamic block in place, emit newly
+    /// completed transcript lines (which scroll into permanent history), then
+    /// redraw the dynamic block. Leaves the cursor at the end of the last
+    /// dynamic row, or on a fresh line when the dynamic block is empty.
+    fn emit_incremental(&self, perm: &[Vec<Cell>], dynamic: &[Vec<Cell>], out: &mut Vec<u8>) {
+        if self.dynamic_rows_on_screen > 0 {
+            ansi::cr(out);
+            ansi::cursor_up(out, (self.dynamic_rows_on_screen - 1) as u32);
+            ansi::erase_below(out);
+        }
+        for row in perm {
+            layout::render_row_text(row, &self.pool, out);
+            ansi::crlf(out);
+        }
+        for (i, row) in dynamic.iter().enumerate() {
+            if i > 0 {
+                ansi::crlf(out);
+            }
+            layout::render_row_text(row, &self.pool, out);
+        }
+    }
+
+    /// Full redraw after a resize: clear the screen, home the cursor, and paint
+    /// the whole viewport. Best-effort — a terminal may have reflowed scrollback
+    /// on resize, so we repaint the visible region deterministically rather than
+    /// trust the prior geometry.
+    fn emit_full_redraw(&self, perm: &[Vec<Cell>], dynamic: &[Vec<Cell>], out: &mut Vec<u8>) {
+        ansi::erase_all(out);
+        ansi::cursor_home(out);
+
+        let total = self.history_rows.len() + perm.len() + dynamic.len();
+        let combined: Vec<&Vec<Cell>> = self
+            .history_rows
+            .iter()
+            .chain(perm.iter())
+            .chain(dynamic.iter())
+            .collect();
+        let skip = total.saturating_sub(self.height);
+        let visible = &combined[skip..];
+        for (i, row) in visible.iter().enumerate() {
+            if i > 0 {
+                ansi::crlf(out);
+            }
+            layout::render_row_text(row, &self.pool, out);
+        }
+    }
+
+    /// Render the dynamic block: the open transcript line (if any) followed by
+    /// the live region (if any).
+    fn render_dynamic(&self) -> Vec<Vec<Cell>> {
+        // `screen()`/`flush()` take `&self`, so lay out against a scratch pool
+        // copy is unnecessary: layout only interns clusters, and for ASCII/char
+        // content (current width model) it never touches the pool. A dedicated
+        // mutable-pool path arrives with Unicode clustering.
+        let mut pool = GlyphPool::new();
+        let mut rows = Vec::new();
+        if !self.open_line.is_empty() {
+            rows.append(&mut layout::layout_line(
+                &self.open_line,
+                self.width,
+                Style::new(),
+                &mut pool,
+            ));
+        }
+        if !self.live.is_empty() {
+            rows.append(&mut layout::layout_text(
+                &self.live,
+                self.width,
+                Style::new(),
+                &mut pool,
+            ));
+        }
+        rows
+    }
+
+    /// Render a set of completed logical lines to physical rows.
+    fn render_lines(&self, lines: &[String]) -> Vec<Vec<Cell>> {
+        let mut pool = GlyphPool::new();
+        let mut rows = Vec::new();
+        for line in lines {
+            rows.append(&mut layout::layout_line(
+                line,
+                self.width,
+                Style::new(),
+                &mut pool,
+            ));
+        }
+        rows
+    }
+
+    /// Keep history bounded to the viewport height.
+    fn trim_history(&mut self) {
+        while self.history_rows.len() > self.height {
+            self.history_rows.pop_front();
+        }
+    }
+}
+
+/// Copy a laid-out row into grid row `r`, truncating or blank-padding to width.
+fn place_row(grid: &mut Grid, r: usize, row: &[Cell]) {
+    let w = grid.width();
+    for c in 0..w {
+        let cell = row.get(c).copied().unwrap_or_default();
+        grid.set(r, c, cell);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn constructs_with_dimensions() {
-        let r = Renderer::new(80, 24, Caps::default());
-        assert_eq!(r.width(), 80);
-        assert_eq!(r.height(), 24);
-        assert!(r.caps().synchronized_output);
-    }
-
-    #[test]
-    fn screen_is_viewport_sized_and_blank() {
-        let r = Renderer::new(10, 3, Caps::default());
-        let screen = r.screen();
-        assert_eq!(screen.len(), 3);
-        assert_eq!(screen[0].len(), 10);
-        assert!(screen
-            .iter()
-            .all(|row| row.iter().all(|c| c.text.is_empty())));
-    }
-}
+mod tests;
