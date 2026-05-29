@@ -16,7 +16,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::glyph::{Glyph, GlyphPool};
-use crate::grid::Cell;
+use crate::grid::{Cell, Rows};
 use crate::sgr;
 use crate::style::Style;
 
@@ -72,11 +72,22 @@ fn fold_zero_width(cur: &mut [Cell], cluster: &str, pool: &mut GlyphPool) -> boo
 /// empty row (a blank physical line). With `width == 0` the input cannot be
 /// laid out, so a single empty row is returned to avoid an infinite loop.
 pub fn layout_line(line: &str, width: usize, style: Style, pool: &mut GlyphPool) -> Vec<Vec<Cell>> {
+    let mut rows = Rows::new();
+    layout_line_into(&mut rows, line, width, style, pool);
+    (0..rows.len()).map(|i| rows.row(i).to_vec()).collect()
+}
+
+/// Lay a single logical line into `rows` (appending physical rows), parsing
+/// embedded SGR. The `Rows` flat buffer lets callers reuse one allocation per
+/// frame. Returns the active style at end of line (so a wrapped multi-line
+/// caller could continue it; currently each logical line is independent).
+pub fn layout_line_into(rows: &mut Rows, line: &str, width: usize, style: Style, pool: &mut GlyphPool) {
     if width == 0 {
-        return vec![Vec::new()];
+        rows.begin_row();
+        return;
     }
-    let mut rows: Vec<Vec<Cell>> = Vec::new();
-    let mut cur: Vec<Cell> = Vec::new();
+    rows.begin_row();
+    let mut col = 0usize;
     let mut cur_style = style;
 
     // Scan the line, splitting embedded SGR escape sequences (`ESC [ ... m`)
@@ -89,7 +100,7 @@ pub fn layout_line(line: &str, width: usize, style: Style, pool: &mut GlyphPool)
         let c = chars[i];
         if c == '\u{1b}' && chars.get(i + 1) == Some(&'[') {
             if !run.is_empty() {
-                lay_run(&run, width, cur_style, pool, &mut rows, &mut cur);
+                lay_run_into(rows, &mut col, &run, width, cur_style, pool);
                 run.clear();
             }
             i += 2;
@@ -129,40 +140,40 @@ pub fn layout_line(line: &str, width: usize, style: Style, pool: &mut GlyphPool)
         i += 1;
     }
     if !run.is_empty() {
-        lay_run(&run, width, cur_style, pool, &mut rows, &mut cur);
+        lay_run_into(rows, &mut col, &run, width, cur_style, pool);
     }
-
-    rows.push(cur);
-    rows
 }
 
-/// Lay a plain (escape-free) run of text in a single style into `cur`/`rows`,
-/// wrapping at `width`.
-fn lay_run(
+/// Lay a plain (escape-free) run of text in a single style into `rows`, wrapping
+/// at `width`. `col` tracks the current physical row's column count across runs.
+fn lay_run_into(
+    rows: &mut Rows,
+    col: &mut usize,
     run: &str,
     width: usize,
     style: Style,
     pool: &mut GlyphPool,
-    rows: &mut Vec<Vec<Cell>>,
-    cur: &mut Vec<Cell>,
 ) {
     for cluster in run.graphemes(true) {
         let w = cluster_width(cluster);
         if w == 0 {
-            fold_zero_width(cur, cluster, pool);
+            fold_zero_width(rows.current_row_mut(), cluster, pool);
             continue;
         }
-        if cur.len() + w as usize > width {
-            rows.push(std::mem::take(cur));
+        if *col + w as usize > width {
+            rows.begin_row();
+            *col = 0;
         }
         let glyph = glyph_for(cluster, pool);
-        cur.push(Cell { glyph, style, width: w });
+        rows.push_cell(Cell { glyph, style, width: w });
+        *col += 1;
         if w == 2 {
-            cur.push(Cell {
+            rows.push_cell(Cell {
                 glyph: Glyph::Continuation,
                 style,
                 width: 0,
             });
+            *col += 1;
         }
     }
 }
@@ -172,11 +183,16 @@ fn lay_run(
 /// A trailing newline produces a trailing empty logical line, matching how a
 /// terminal leaves the cursor on a fresh row after a `\n`.
 pub fn layout_text(text: &str, width: usize, style: Style, pool: &mut GlyphPool) -> Vec<Vec<Cell>> {
-    let mut rows = Vec::new();
+    let mut rows = Rows::new();
+    layout_text_into(&mut rows, text, width, style, pool);
+    (0..rows.len()).map(|i| rows.row(i).to_vec()).collect()
+}
+
+/// Lay multi-line text into `rows` (appending), reusing its buffer.
+pub fn layout_text_into(rows: &mut Rows, text: &str, width: usize, style: Style, pool: &mut GlyphPool) {
     for line in split_logical_lines(text) {
-        rows.append(&mut layout_line(line, width, style, pool));
+        layout_line_into(rows, line, width, style, pool);
     }
-    rows
 }
 
 /// Split text into logical lines on `\n`, dropping a single trailing `\r` per
