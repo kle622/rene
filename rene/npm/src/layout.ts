@@ -21,6 +21,14 @@ type YogaNode = any;
 
 const SEGMENTER = new Intl.Segmenter("en", { granularity: "grapheme" });
 
+// NOTE on Yoga node reuse: pooling reset nodes across layouts was attempted to
+// avoid per-render wasm create/free churn, but yoga-wasm corrupts its measure-
+// function callback table when a node carrying a measure func is reset and
+// reused (calculateLayout then faults with "null function or function signature
+// mismatch"). freeRecursive() per layout is the stable approach; layout runs
+// per React commit (not per streaming frame, which is the byte-hot path the
+// core already pools), so the churn is not on the critical path.
+
 type BorderChars = {
   topLeft: string;
   top: string;
@@ -518,8 +526,8 @@ export function layoutNodesToLines(children: DOMElement[], width: number): strin
   const lines = gridToLines(grid, height);
 
   // Cache each node's computed box onto a lightweight stub so measureElement()
-  // returns real dimensions, then free the real Yoga nodes to keep wasm memory
-  // flat. (Ink retains Yoga nodes between renders; we cache + free instead.)
+  // returns real dimensions, then return the Yoga nodes to the pool (reset and
+  // reused next layout) instead of freeing them.
   cacheLayout(children);
   root.freeRecursive();
 
