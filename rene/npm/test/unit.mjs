@@ -11,7 +11,7 @@ import {
   insertBeforeNode,
 } from "../dist/dom.js";
 import { renderToOutput } from "../dist/output.js";
-import { wrapText, widestLine } from "../dist/text.js";
+import { wrapText, widestLine, truncate } from "../dist/text.js";
 import { measureElement } from "../dist/index.js";
 import { styleToOpen } from "../dist/ansi.js";
 
@@ -211,6 +211,15 @@ test("wrapText counts wide chars as two columns", () => {
 test("widestLine measures the longest line", () => {
   assert.strictEqual(widestLine("a\nbbb\ncc"), 3);
   assert.strictEqual(widestLine("中x"), 3);
+});
+
+// --- truncation ---
+
+test("truncate end/start/middle with ellipsis", () => {
+  assert.strictEqual(truncate("hello world", 8, "truncate"), "hello w…");
+  assert.strictEqual(truncate("hello world", 8, "truncate-start"), "…o world");
+  assert.strictEqual(truncate("hello world", 7, "truncate-middle"), "hel…rld");
+  assert.strictEqual(truncate("short", 10, "truncate"), "short"); // fits, unchanged
 });
 
 // --- ANSI style mapping (Text props -> SGR) ---

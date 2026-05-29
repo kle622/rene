@@ -13,7 +13,7 @@ import Yoga from "yoga-layout";
 import stringWidth from "string-width";
 import type { DOMElement, DOMNode } from "./dom.js";
 import type { Styles } from "./styles.js";
-import { squashText, widestLine, wrapText } from "./text.js";
+import { squashText, truncate, widestLine, wrapText } from "./text.js";
 import { styleToOpen } from "./ansi.js";
 
 // Yoga node type is untyped here; the runtime API is what matters.
@@ -313,7 +313,10 @@ function paint(node: DOMElement, offsetX: number, offsetY: number, grid: Grid): 
     const width = Math.max(1, Math.round(yn.getComputedWidth()));
     const text = squashText(node);
     const wrapMode = node.style.wrap;
-    const lines = wrapMode && wrapMode !== "wrap" ? text.split("\n") : wrapText(text, width);
+    const lines =
+      wrapMode && wrapMode !== "wrap"
+        ? text.split("\n").map((l) => truncate(l, width, wrapMode))
+        : wrapText(text, width);
     const sgr = styleToOpen(node.style);
     for (let i = 0; i < lines.length; i += 1) {
       writeText(grid, Math.round(left), Math.round(top) + i, lines[i], sgr);
