@@ -14,6 +14,7 @@ import stringWidth from "string-width";
 import type { DOMElement, DOMNode } from "./dom.js";
 import type { Styles } from "./styles.js";
 import { squashText, widestLine, wrapText } from "./text.js";
+import { styleToOpen } from "./ansi.js";
 
 // Yoga node type is untyped here; the runtime API is what matters.
 type YogaNode = any;
@@ -235,9 +236,12 @@ function buildNode(node: DOMElement): YogaNode {
   return yn;
 }
 
-type Grid = string[][];
+/** A painted cell: a grapheme (`""` marks a wide-glyph continuation) plus the
+ *  SGR open code that styles it (`""` = default). */
+type GridCell = { ch: string; sgr: string };
+type Grid = GridCell[][];
 
-function writeText(grid: Grid, x: number, y: number, text: string): void {
+function writeText(grid: Grid, x: number, y: number, text: string, sgr: string): void {
   if (y < 0 || x < 0) return;
   if (!grid[y]) grid[y] = [];
   const row = grid[y];
@@ -247,14 +251,15 @@ function writeText(grid: Grid, x: number, y: number, text: string): void {
     const w = stringWidth(segment);
     if (w === 0) {
       // fold zero-width onto previous cell if any
-      if (col > 0 && row[col - 1] !== undefined && row[col - 1] !== "") {
-        row[col - 1] += segment;
+      const prev = row[col - 1];
+      if (col > 0 && prev !== undefined && prev.ch !== "") {
+        prev.ch += segment;
       }
       continue;
     }
-    row[col] = segment;
+    row[col] = { ch: segment, sgr };
     for (let k = 1; k < w; k += 1) {
-      row[col + k] = "";
+      row[col + k] = { ch: "", sgr: "" };
     }
     col += w;
   }
@@ -263,7 +268,7 @@ function writeText(grid: Grid, x: number, y: number, text: string): void {
 function writeChar(grid: Grid, x: number, y: number, ch: string): void {
   if (x < 0 || y < 0) return;
   if (!grid[y]) grid[y] = [];
-  grid[y][x] = ch;
+  grid[y][x] = { ch, sgr: "" };
 }
 
 /** Draw a box's border rectangle (honoring per-edge toggles). */
@@ -309,8 +314,9 @@ function paint(node: DOMElement, offsetX: number, offsetY: number, grid: Grid): 
     const text = squashText(node);
     const wrapMode = node.style.wrap;
     const lines = wrapMode && wrapMode !== "wrap" ? text.split("\n") : wrapText(text, width);
+    const sgr = styleToOpen(node.style);
     for (let i = 0; i < lines.length; i += 1) {
-      writeText(grid, Math.round(left), Math.round(top) + i, lines[i]);
+      writeText(grid, Math.round(left), Math.round(top) + i, lines[i], sgr);
     }
     return;
   }
@@ -327,7 +333,11 @@ function paint(node: DOMElement, offsetX: number, offsetY: number, grid: Grid): 
   }
 }
 
-/** Serialize a cell grid to terminal rows (continuations skipped, gaps spaced). */
+const RESET = `${String.fromCharCode(27)}[0m`;
+
+/** Serialize a cell grid to terminal rows with inline SGR. Continuations are
+ *  skipped, interior gaps become spaces, trailing blanks are dropped, and SGR
+ *  codes are emitted on style change (the core re-parses and minimizes them). */
 function gridToLines(grid: Grid, height: number): string[] {
   const lines: string[] = [];
   for (let y = 0; y < height; y += 1) {
@@ -336,14 +346,31 @@ function gridToLines(grid: Grid, height: number): string[] {
       lines.push("");
       continue;
     }
-    let line = "";
+    // Last column holding a real (non-continuation) glyph.
+    let end = -1;
     for (let col = 0; col < row.length; col += 1) {
       const cell = row[col];
-      if (cell === undefined) line += " ";
-      else if (cell === "") continue; // wide-glyph continuation
-      else line += cell;
+      if (cell !== undefined && cell.ch !== "") end = col;
     }
-    lines.push(line.replace(/\s+$/u, ""));
+    if (end < 0) {
+      lines.push("");
+      continue;
+    }
+    let line = "";
+    let current = "";
+    for (let col = 0; col <= end; col += 1) {
+      const cell = row[col];
+      if (cell !== undefined && cell.ch === "") continue; // continuation
+      const code = cell === undefined ? "" : cell.sgr;
+      if (code !== current) {
+        if (current !== "") line += RESET;
+        if (code !== "") line += code;
+        current = code;
+      }
+      line += cell === undefined ? " " : cell.ch;
+    }
+    if (current !== "") line += RESET;
+    lines.push(line);
   }
   return lines;
 }

@@ -13,6 +13,7 @@ import {
 import { renderToOutput } from "../dist/output.js";
 import { wrapText, widestLine } from "../dist/text.js";
 import { measureElement } from "../dist/index.js";
+import { styleToOpen } from "../dist/ansi.js";
 
 const ESC = String.fromCharCode(27);
 
@@ -210,6 +211,24 @@ test("wrapText counts wide chars as two columns", () => {
 test("widestLine measures the longest line", () => {
   assert.strictEqual(widestLine("a\nbbb\ncc"), 3);
   assert.strictEqual(widestLine("中x"), 3);
+});
+
+// --- ANSI style mapping (Text props -> SGR) ---
+
+test("styleToOpen maps named colors and attributes", () => {
+  assert.strictEqual(styleToOpen({ color: "red" }), `${ESC}[31m`);
+  assert.strictEqual(styleToOpen({ bold: true, color: "red" }), `${ESC}[1;31m`);
+  assert.strictEqual(styleToOpen({ backgroundColor: "blue" }), `${ESC}[44m`);
+  assert.strictEqual(styleToOpen({ color: "redBright" }), `${ESC}[91m`);
+});
+
+test("styleToOpen maps hex/rgb truecolor", () => {
+  assert.strictEqual(styleToOpen({ color: "#ff0000" }), `${ESC}[38;2;255;0;0m`);
+  assert.strictEqual(styleToOpen({ backgroundColor: "rgb(1,2,3)" }), `${ESC}[48;2;1;2;3m`);
+});
+
+test("styleToOpen is empty for unstyled", () => {
+  assert.strictEqual(styleToOpen({}), "");
 });
 
 console.log(`ok - Ink layer unit tests (${passed} passed)`);
