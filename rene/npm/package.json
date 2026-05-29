@@ -36,7 +36,7 @@
     "build": "napi build --platform --release --cargo-cwd ../crates/rene-node --js binding.cjs --dts binding.d.ts && npm run build:ts",
     "build:debug": "napi build --platform --cargo-cwd ../crates/rene-node --js binding.cjs --dts binding.d.ts && npm run build:ts",
     "build:ts": "tsc -p tsconfig.json",
-    "test": "node test/smoke.mjs && node test/unit.mjs"
+    "test": "node test/smoke.mjs && node test/unit.mjs && node test/integration.mjs"
   },
   "dependencies": {
     "react": ">=18",
