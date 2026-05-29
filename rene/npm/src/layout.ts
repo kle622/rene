@@ -20,6 +20,28 @@ type YogaNode = any;
 
 const SEGMENTER = new Intl.Segmenter("en", { granularity: "grapheme" });
 
+type BorderChars = {
+  topLeft: string;
+  top: string;
+  topRight: string;
+  left: string;
+  right: string;
+  bottomLeft: string;
+  bottom: string;
+  bottomRight: string;
+};
+
+const BORDERS: Record<string, BorderChars> = {
+  single: { topLeft: "┌", top: "─", topRight: "┐", left: "│", right: "│", bottomLeft: "└", bottom: "─", bottomRight: "┘" },
+  double: { topLeft: "╔", top: "═", topRight: "╗", left: "║", right: "║", bottomLeft: "╚", bottom: "═", bottomRight: "╝" },
+  round: { topLeft: "╭", top: "─", topRight: "╮", left: "│", right: "│", bottomLeft: "╰", bottom: "─", bottomRight: "╯" },
+  bold: { topLeft: "┏", top: "━", topRight: "┓", left: "┃", right: "┃", bottomLeft: "┗", bottom: "━", bottomRight: "┛" },
+  singleDouble: { topLeft: "╓", top: "─", topRight: "╖", left: "║", right: "║", bottomLeft: "╙", bottom: "─", bottomRight: "╜" },
+  doubleSingle: { topLeft: "╒", top: "═", topRight: "╕", left: "│", right: "│", bottomLeft: "╘", bottom: "═", bottomRight: "╛" },
+  classic: { topLeft: "+", top: "-", topRight: "+", left: "|", right: "|", bottomLeft: "+", bottom: "-", bottomRight: "+" },
+  arrow: { topLeft: "↘", top: "↓", topRight: "↙", left: "→", right: "←", bottomLeft: "↗", bottom: "↑", bottomRight: "↖" },
+};
+
 function alignValue(value: string): number {
   switch (value) {
     case "center":
@@ -151,6 +173,14 @@ function applyStyle(yn: YogaNode, style: Styles): void {
   if (style.rowGap !== undefined) yn.setGap(Yoga.GUTTER_ROW, style.rowGap);
   if (style.columnGap !== undefined) yn.setGap(Yoga.GUTTER_COLUMN, style.columnGap);
   if (style.display === "none") yn.setDisplay(Yoga.DISPLAY_NONE);
+
+  // Borders reserve one cell on each present edge so content is inset.
+  if (style.borderStyle) {
+    yn.setBorder(Yoga.EDGE_TOP, style.borderTop === false ? 0 : 1);
+    yn.setBorder(Yoga.EDGE_BOTTOM, style.borderBottom === false ? 0 : 1);
+    yn.setBorder(Yoga.EDGE_LEFT, style.borderLeft === false ? 0 : 1);
+    yn.setBorder(Yoga.EDGE_RIGHT, style.borderRight === false ? 0 : 1);
+  }
 }
 
 function isTextElement(node: DOMNode): boolean {
@@ -230,6 +260,43 @@ function writeText(grid: Grid, x: number, y: number, text: string): void {
   }
 }
 
+function writeChar(grid: Grid, x: number, y: number, ch: string): void {
+  if (x < 0 || y < 0) return;
+  if (!grid[y]) grid[y] = [];
+  grid[y][x] = ch;
+}
+
+/** Draw a box's border rectangle (honoring per-edge toggles). */
+function drawBorder(node: DOMElement, left: number, top: number, width: number, height: number, grid: Grid): void {
+  const style = node.style;
+  if (!style.borderStyle || width < 2 || height < 2) return;
+  const c = BORDERS[style.borderStyle] ?? BORDERS.single;
+  const showTop = style.borderTop !== false;
+  const showBottom = style.borderBottom !== false;
+  const showLeft = style.borderLeft !== false;
+  const showRight = style.borderRight !== false;
+  const right = left + width - 1;
+  const bottom = top + height - 1;
+
+  if (showTop) {
+    for (let x = left + 1; x < right; x += 1) writeChar(grid, x, top, c.top);
+  }
+  if (showBottom) {
+    for (let x = left + 1; x < right; x += 1) writeChar(grid, x, bottom, c.bottom);
+  }
+  if (showLeft) {
+    for (let y = top + 1; y < bottom; y += 1) writeChar(grid, left, y, c.left);
+  }
+  if (showRight) {
+    for (let y = top + 1; y < bottom; y += 1) writeChar(grid, right, y, c.right);
+  }
+  // Corners are drawn where both adjoining edges are present.
+  if (showTop && showLeft) writeChar(grid, left, top, c.topLeft);
+  if (showTop && showRight) writeChar(grid, right, top, c.topRight);
+  if (showBottom && showLeft) writeChar(grid, left, bottom, c.bottomLeft);
+  if (showBottom && showRight) writeChar(grid, right, bottom, c.bottomRight);
+}
+
 /** Paint a laid-out subtree into the grid at the given absolute offset. */
 function paint(node: DOMElement, offsetX: number, offsetY: number, grid: Grid): void {
   const yn = node.yogaNode as YogaNode;
@@ -246,6 +313,10 @@ function paint(node: DOMElement, offsetX: number, offsetY: number, grid: Grid): 
       writeText(grid, Math.round(left), Math.round(top) + i, lines[i]);
     }
     return;
+  }
+
+  if (node.style.borderStyle) {
+    drawBorder(node, Math.round(left), Math.round(top), Math.round(yn.getComputedWidth()), Math.round(yn.getComputedHeight()), grid);
   }
 
   for (const child of node.childNodes) {

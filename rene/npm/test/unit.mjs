@@ -152,6 +152,21 @@ test("measureElement returns computed box dimensions", () => {
   assert.strictEqual(dims.height, 3);
 });
 
+test("Box borderStyle draws a border around inset content", () => {
+  const root = createNode("ink-root");
+  const box = createNode("ink-box");
+  box.style = { borderStyle: "single", width: 6, height: 3 };
+  const txt = createNode("ink-text");
+  appendChildNode(txt, createTextNode("hi"));
+  appendChildNode(box, txt);
+  appendChildNode(root, box);
+  const { output } = renderToOutput(root, 20);
+  const lines = output.split("\n");
+  assert.strictEqual(lines[0], "┌────┐");
+  assert.strictEqual(lines[2], "└────┘");
+  assert.ok(lines[1].startsWith("│hi"), `expected content row, got ${JSON.stringify(lines[1])}`);
+});
+
 // --- text wrapping (for Yoga text measurement) ---
 
 test("wrapText keeps short text on one line", () => {
