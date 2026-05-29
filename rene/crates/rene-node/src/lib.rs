@@ -1,11 +1,12 @@
 //! napi-rs binding for the Rene rendering core.
 //!
 //! Exposes the renderer to Node with the same semantics as the Rust core. The
-//! public surface is intentionally thin: it constructs a [`rene::Renderer`] and
+//! binding is intentionally thin: it constructs a [`rene::Renderer`] and
 //! forwards each operation. Higher-level ergonomics live in the TS wrapper.
 
 #![deny(clippy::all)]
 
+use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
 
 /// Capability flags passed from JS at construction time.
@@ -21,6 +22,17 @@ impl From<Caps> for rene::Caps {
             synchronized_output: c.synchronized_output,
         }
     }
+}
+
+/// One cell of the logical screen snapshot returned by [`Rene::screen`].
+#[napi(object)]
+pub struct ScreenCell {
+    /// Visible text: a grapheme cluster, or empty for blanks and for the
+    /// trailing column of a wide glyph.
+    pub text: String,
+    /// Columns the cell occupies: 1 normally, 2 for a wide lead cell, 0 for the
+    /// continuation column of a wide glyph.
+    pub width: u32,
 }
 
 /// The renderer handle exposed to Node.
@@ -49,5 +61,47 @@ impl Rene {
     #[napi(getter)]
     pub fn height(&self) -> u32 {
         self.inner.height() as u32
+    }
+
+    /// Append content to the scrollback transcript.
+    #[napi]
+    pub fn append(&mut self, content: String) {
+        self.inner.append(&content);
+    }
+
+    /// Replace the pinned live region.
+    #[napi]
+    pub fn set_live(&mut self, content: String) {
+        self.inner.set_live(&content);
+    }
+
+    /// Resize the viewport.
+    #[napi]
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.inner.resize(width as usize, height as usize);
+    }
+
+    /// Produce the bytes to write to the terminal since the last flush.
+    #[napi]
+    pub fn flush(&mut self) -> Buffer {
+        Buffer::from(self.inner.flush())
+    }
+
+    /// The renderer's intended logical cell grid (the visible viewport), one
+    /// inner array per row.
+    #[napi]
+    pub fn screen(&self) -> Vec<Vec<ScreenCell>> {
+        self.inner
+            .screen()
+            .into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .map(|c| ScreenCell {
+                        text: c.text,
+                        width: c.width as u32,
+                    })
+                    .collect()
+            })
+            .collect()
     }
 }
