@@ -12,6 +12,7 @@ import {
 } from "../dist/dom.js";
 import { renderToOutput } from "../dist/output.js";
 import { wrapText, widestLine } from "../dist/text.js";
+import { measureElement } from "../dist/index.js";
 
 const ESC = String.fromCharCode(27);
 
@@ -133,6 +134,22 @@ test("parseInput maps ctrl-letter", () => {
 test("parseInput passes through printable and flags shift", () => {
   assert.deepStrictEqual(parseInput("a").input, "a");
   assert.strictEqual(parseInput("A").key.shift, true);
+});
+
+// --- measureElement reflects computed layout after a render ---
+
+test("measureElement returns computed box dimensions", () => {
+  const root = createNode("ink-root");
+  const box = createNode("ink-box");
+  box.style = { width: 10, height: 3 };
+  const txt = createNode("ink-text");
+  appendChildNode(txt, createTextNode("hi"));
+  appendChildNode(box, txt);
+  appendChildNode(root, box);
+  renderToOutput(root, 40);
+  const dims = measureElement(box);
+  assert.strictEqual(dims.width, 10);
+  assert.strictEqual(dims.height, 3);
 });
 
 // --- text wrapping (for Yoga text measurement) ---

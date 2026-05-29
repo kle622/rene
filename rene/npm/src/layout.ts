@@ -305,17 +305,40 @@ export function layoutNodesToLines(children: DOMElement[], width: number): strin
 
   const lines = gridToLines(grid, height);
 
-  // Detach and free Yoga nodes to avoid wasm memory growth.
-  clearYoga(children);
+  // Cache each node's computed box onto a lightweight stub so measureElement()
+  // returns real dimensions, then free the real Yoga nodes to keep wasm memory
+  // flat. (Ink retains Yoga nodes between renders; we cache + free instead.)
+  cacheLayout(children);
   root.freeRecursive();
 
   return lines;
 }
 
-function clearYoga(nodes: DOMNode[]): void {
+/** A frozen snapshot of a node's computed layout, exposed via measureElement. */
+export type ComputedLayout = {
+  getComputedWidth: () => number;
+  getComputedHeight: () => number;
+  getComputedLeft: () => number;
+  getComputedTop: () => number;
+};
+
+function cacheLayout(nodes: DOMNode[]): void {
   for (const node of nodes) {
     if (node.nodeName === "#text") continue;
-    node.yogaNode = undefined;
-    clearYoga(node.childNodes);
+    const yn = node.yogaNode as YogaNode;
+    if (yn && typeof yn.getComputedWidth === "function") {
+      const width = yn.getComputedWidth();
+      const heightValue = yn.getComputedHeight();
+      const left = yn.getComputedLeft();
+      const top = yn.getComputedTop();
+      const stub: ComputedLayout = {
+        getComputedWidth: () => width,
+        getComputedHeight: () => heightValue,
+        getComputedLeft: () => left,
+        getComputedTop: () => top,
+      };
+      node.yogaNode = stub;
+    }
+    cacheLayout(node.childNodes);
   }
 }
