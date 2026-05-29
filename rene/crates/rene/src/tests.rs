@@ -84,9 +84,9 @@ fn flush_draws_then_redraws_live() {
     let mut r = Renderer::new(20, 3, plain());
     r.set_live("X");
     assert_eq!(bytes(r.flush()), "X");
-    // redraw: move to block start (cr, up 0), erase below, repaint
+    // diff: CR to the block start, overwrite the single changed cell with Y.
     r.set_live("Y");
-    assert_eq!(bytes(r.flush()), "\r\x1b[JY");
+    assert_eq!(bytes(r.flush()), "\rY");
 }
 
 #[test]
@@ -125,10 +125,10 @@ fn resize_to_same_dimensions_does_not_full_redraw() {
     r.set_live("x");
     r.flush();
     r.resize(10, 3);
-    // Same dimensions: no pending_resize, so the next flush is an ordinary
-    // incremental redraw of the live block — not a `2J` full-screen clear.
+    // Same dimensions: no pending_resize. The live region is unchanged, so the
+    // diff finds nothing to do and emits nothing — and certainly not a `2J`.
     let out = bytes(r.flush());
-    assert_eq!(out, "\r\x1b[Jx");
+    assert_eq!(out, "");
     assert!(!out.contains("\x1b[2J"));
 }
 
@@ -138,6 +138,55 @@ fn long_line_wraps_in_screen() {
     r.append("abcdef\n");
     // "abcdef" wraps to "abcd" / "ef"
     assert_eq!(row_texts(&r), vec!["abcd", "ef", ""]);
+}
+
+#[test]
+fn unchanged_frame_emits_nothing() {
+    let mut r = Renderer::new(10, 2, plain());
+    r.set_live("hi");
+    assert_eq!(bytes(r.flush()), "hi");
+    // Nothing changed: the diff produces no bytes at all.
+    assert_eq!(bytes(r.flush()), "");
+}
+
+#[test]
+fn diff_repaints_only_changed_row() {
+    let mut r = Renderer::new(10, 4, plain());
+    r.set_live("aaa\nbbb");
+    assert_eq!(bytes(r.flush()), "aaa\r\nbbb");
+    // Only the second row changes; row 0 is left untouched, no navigation up.
+    r.set_live("aaa\nXbb");
+    assert_eq!(bytes(r.flush()), "\rX");
+}
+
+#[test]
+fn diff_overwrites_minimal_span_within_row() {
+    let mut r = Renderer::new(10, 2, plain());
+    r.set_live("hello");
+    assert_eq!(bytes(r.flush()), "hello");
+    // Change cols 2..3 ("ll" -> "LL"): jump to col 3 (1-based) and write "LL".
+    r.set_live("heLLo");
+    assert_eq!(bytes(r.flush()), "\r\x1b[3GLL");
+}
+
+#[test]
+fn diff_appends_grown_rows() {
+    let mut r = Renderer::new(10, 4, plain());
+    r.set_live("a");
+    assert_eq!(bytes(r.flush()), "a");
+    // The live block grows by a row: the new row is appended with a newline.
+    r.set_live("a\nb");
+    assert_eq!(bytes(r.flush()), "\r\r\nb");
+}
+
+#[test]
+fn diff_clears_shrunk_rows() {
+    let mut r = Renderer::new(10, 4, plain());
+    r.set_live("a\nb\nc");
+    assert_eq!(bytes(r.flush()), "a\r\nb\r\nc");
+    // Shrink to one row: move up to the first stale row and erase to end.
+    r.set_live("a");
+    assert_eq!(bytes(r.flush()), "\r\x1b[1A\x1b[J\x1b[1A");
 }
 
 #[test]

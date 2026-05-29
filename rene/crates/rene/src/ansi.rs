@@ -71,6 +71,13 @@ pub fn erase_to_eol(out: &mut Vec<u8>) {
     out.push(b'K');
 }
 
+/// Cursor Horizontal Absolute: move to 1-based column `col` (`CSI col G`).
+pub fn cursor_to_col(out: &mut Vec<u8>, col: u32) {
+    out.extend_from_slice(CSI);
+    push_int(out, col);
+    out.push(b'G');
+}
+
 /// Erase the entire display (`CSI 2 J`).
 pub fn erase_all(out: &mut Vec<u8>) {
     out.extend_from_slice(CSI);
@@ -117,6 +124,12 @@ mod tests {
         assert_eq!(s(|o| cursor_up(o, 3)), "\x1b[3A");
         assert_eq!(s(|o| cursor_up(o, 0)), "");
         assert_eq!(s(|o| cursor_down(o, 1)), "\x1b[1B");
+    }
+
+    #[test]
+    fn cursor_to_column() {
+        assert_eq!(s(|o| cursor_to_col(o, 1)), "\x1b[1G");
+        assert_eq!(s(|o| cursor_to_col(o, 12)), "\x1b[12G");
     }
 
     #[test]

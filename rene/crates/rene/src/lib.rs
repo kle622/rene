@@ -29,7 +29,7 @@ pub mod style;
 
 use std::collections::VecDeque;
 
-use glyph::GlyphPool;
+use glyph::{Glyph, GlyphPool};
 use grid::{Cell, Grid, ScreenCell};
 use style::Style;
 
@@ -73,6 +73,12 @@ pub struct Renderer {
     live: String,
 
     // --- flush bookkeeping ---
+    /// Persistent glyph pool. Interning is stable across frames so dynamic-block
+    /// cells can be compared between flushes by value (cluster ids match).
+    pool: GlyphPool,
+    /// The cells currently painted in the dynamic block, as last flushed. The
+    /// next flush diffs the new dynamic block against this to emit only changes.
+    prev_dynamic: Vec<Vec<Cell>>,
     /// Rows the dynamic block currently occupies on the physical terminal.
     dynamic_rows_on_screen: usize,
     /// A resize happened since the last flush; the next flush fully redraws.
@@ -90,6 +96,8 @@ impl Renderer {
             pending_lines: Vec::new(),
             committed: VecDeque::new(),
             live: String::new(),
+            pool: GlyphPool::new(),
+            prev_dynamic: Vec::new(),
             dynamic_rows_on_screen: 0,
             pending_resize: false,
         }
@@ -177,7 +185,9 @@ impl Renderer {
     /// Produce the bytes to write to the terminal to realize all changes since
     /// the last flush, then commit the transcript lines emitted this round.
     pub fn flush(&mut self) -> Vec<u8> {
-        let mut pool = GlyphPool::new();
+        // Borrow the persistent pool out so layout can intern into it while we
+        // also read `&self`; it is restored before returning.
+        let mut pool = std::mem::take(&mut self.pool);
         let perm = self.render_lines(self.pending_lines.iter(), &mut pool);
         let dynamic = self.render_dynamic(&mut pool);
 
@@ -186,8 +196,15 @@ impl Renderer {
         if self.pending_resize {
             let committed = self.render_lines(self.committed.iter(), &mut pool);
             self.emit_full_redraw(&committed, &perm, &dynamic, &pool, &mut body);
-        } else {
+        } else if !perm.is_empty() || self.dynamic_rows_on_screen == 0 {
+            // A transcript scroll (perm lines push everything up) or the first
+            // paint: erase any old dynamic block, emit the permanent lines, and
+            // repaint the dynamic block in full.
             self.emit_incremental(&perm, &dynamic, &pool, &mut body);
+        } else {
+            // Pure dynamic-block update in place: diff against the previous
+            // frame and emit only the cells that changed.
+            self.emit_diff(&dynamic, &pool, &mut body);
         }
 
         // Commit: flushed transcript lines join history as raw text; the dynamic
@@ -196,8 +213,13 @@ impl Renderer {
             self.committed.push_back(line);
         }
         self.trim_history();
-        self.dynamic_rows_on_screen = dynamic.len().min(self.height);
+        // Kept equal to `prev_dynamic.len()` so the diff path's cursor math is
+        // consistent. (Assumes the dynamic block fits within the viewport; a
+        // live region taller than the screen is an unsupported edge for now.)
+        self.dynamic_rows_on_screen = dynamic.len();
+        self.prev_dynamic = dynamic;
         self.pending_resize = false;
+        self.pool = pool;
 
         // Wrap in synchronized output so the terminal swaps the frame atomically
         // (no tearing). Skip the wrapper when there is nothing to write.
@@ -242,6 +264,69 @@ impl Renderer {
                 ansi::crlf(out);
             }
             layout::render_row_text(row, pool, out);
+        }
+    }
+
+    /// In-place dynamic-block update: diff the new block against `prev_dynamic`
+    /// and emit only the cells that changed, navigating with cursor moves. Used
+    /// when no transcript scroll happened this frame, which is the common case
+    /// for a live region that ticks every frame (spinner, status, input box).
+    ///
+    /// On entry the cursor rests on the last row of the previous dynamic block
+    /// (the standing invariant); on exit it is returned there.
+    fn emit_diff(&self, new: &[Vec<Cell>], pool: &GlyphPool, out: &mut Vec<u8>) {
+        let prev = &self.prev_dynamic;
+        let prev_rows = self.dynamic_rows_on_screen;
+        let overlap = prev_rows.min(new.len());
+
+        // An entirely unchanged frame writes nothing at all.
+        let changed = new.len() != prev_rows
+            || (0..overlap)
+                .any(|r| !cells_equal(prev.get(r).map(Vec::as_slice).unwrap_or(&[]), &new[r]));
+        if !changed {
+            return;
+        }
+
+        // The cursor rests on the last dynamic row (the standing invariant);
+        // `cr` pins it to a known column without a vertical move, so changes on
+        // the bottom rows cost no navigation at all.
+        ansi::cr(out);
+        let mut cur = DiffCursor {
+            row: prev_rows - 1,
+            col: 0,
+        };
+
+        // Diff rows present in both the old and new block.
+        for (r, n_row) in new.iter().enumerate().take(overlap) {
+            let p = prev.get(r).map(Vec::as_slice).unwrap_or(&[]);
+            let n = n_row.as_slice();
+            if cells_equal(p, n) {
+                continue;
+            }
+            diff_row(&mut cur, r, p, n, pool, out);
+        }
+
+        if new.len() > prev_rows {
+            // The block grew: append the extra rows below with real newlines so
+            // the terminal scrolls them into existence (cursor-down won't).
+            cur.move_to(out, prev_rows.saturating_sub(1), 0);
+            for row in new.iter().skip(prev_rows) {
+                ansi::crlf(out);
+                layout::render_row_text(row, pool, out);
+            }
+            cur.row = new.len() - 1;
+        } else if new.len() < prev_rows {
+            // The block shrank: clear the now-stale rows from the first removed
+            // row to the end of the display in one erase.
+            cur.move_to(out, new.len(), 0);
+            ansi::erase_below(out);
+        }
+
+        // Restore the cursor to the last dynamic row (the standing invariant).
+        // Only the row matters — the next flush issues `cr` before navigating,
+        // so the resting column is irrelevant and not worth a sequence to fix.
+        if !new.is_empty() {
+            cur.move_to_row(out, new.len() - 1);
         }
     }
 
@@ -323,6 +408,107 @@ fn place_row(grid: &mut Grid, r: usize, row: &[Cell]) {
         let cell = row.get(c).copied().unwrap_or_default();
         grid.set(r, c, cell);
     }
+}
+
+/// Tracks the cursor's position within the dynamic block (0-based) so moves can
+/// be emitted relative to where the cursor already is.
+struct DiffCursor {
+    row: usize,
+    col: usize,
+}
+
+impl DiffCursor {
+    /// Move to `(row, col)` with the fewest sequences: a vertical move (which
+    /// preserves the column) followed by an absolute column set if needed.
+    fn move_to(&mut self, out: &mut Vec<u8>, row: usize, col: usize) {
+        if row > self.row {
+            ansi::cursor_down(out, (row - self.row) as u32);
+        } else if row < self.row {
+            ansi::cursor_up(out, (self.row - row) as u32);
+        }
+        if col != self.col {
+            ansi::cursor_to_col(out, (col + 1) as u32);
+        }
+        self.row = row;
+        self.col = col;
+    }
+
+    /// Move only vertically to `row`, leaving the column where it is.
+    fn move_to_row(&mut self, out: &mut Vec<u8>, row: usize) {
+        if row > self.row {
+            ansi::cursor_down(out, (row - self.row) as u32);
+        } else if row < self.row {
+            ansi::cursor_up(out, (self.row - row) as u32);
+        }
+        self.row = row;
+    }
+}
+
+/// The cell at column `c`, or a default blank if `c` is past the row's end.
+#[inline]
+fn cell_at(row: &[Cell], c: usize) -> Cell {
+    row.get(c).copied().unwrap_or_default()
+}
+
+/// Whether two rows are visually identical, treating trailing blanks as equal
+/// regardless of either row's stored length.
+fn cells_equal(p: &[Cell], n: &[Cell]) -> bool {
+    let w = p.len().max(n.len());
+    (0..w).all(|c| cell_at(p, c) == cell_at(n, c))
+}
+
+/// Emit the bytes for a single cell (no styling yet): blanks become spaces,
+/// continuation columns emit nothing, and glyphs emit their text.
+fn emit_cell(cell: Cell, pool: &GlyphPool, out: &mut Vec<u8>) {
+    match cell.glyph {
+        Glyph::Blank => out.push(b' '),
+        Glyph::Continuation => {}
+        Glyph::Char(c) => {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+        }
+        Glyph::Cluster(id) => out.extend_from_slice(pool.resolve(id).as_bytes()),
+    }
+}
+
+/// Emit the minimal update for one changed row: reposition to the first changed
+/// column, then either clear to end of line (when the rest of the new row is
+/// blank) or overwrite the changed span. Spans are expanded to whole glyphs so
+/// a wide character's lead and continuation columns stay together.
+fn diff_row(cur: &mut DiffCursor, r: usize, p: &[Cell], n: &[Cell], pool: &GlyphPool, out: &mut Vec<u8>) {
+    let width = p.len().max(n.len());
+    let Some(first) = (0..width).find(|&c| cell_at(n, c) != cell_at(p, c)) else {
+        return; // identical
+    };
+
+    // If everything from the first change onward is blank, a single erase is
+    // cheaper than writing spaces.
+    if (first..width).all(|c| cell_at(n, c).is_blank()) {
+        cur.move_to(out, r, first);
+        ansi::erase_to_eol(out);
+        return;
+    }
+
+    let last = (first..width)
+        .rev()
+        .find(|&c| cell_at(n, c) != cell_at(p, c))
+        .unwrap();
+
+    // Expand the span to whole glyphs.
+    let mut start = first;
+    if cell_at(n, start).is_continuation() && start > 0 {
+        start -= 1;
+    }
+    let mut end = last;
+    if cell_at(n, end).width == 2 {
+        end += 1; // include the trailing continuation column
+    }
+
+    cur.move_to(out, r, start);
+    for c in start..=end {
+        emit_cell(cell_at(n, c), pool, out);
+    }
+    cur.col = end + 1;
 }
 
 #[cfg(test)]
