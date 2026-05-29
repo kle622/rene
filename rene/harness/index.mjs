@@ -106,6 +106,23 @@ function scrollbackOverflow(cols, rows) {
   return runScenario("scrollback-overflow", cols, rows, steps);
 }
 
+// Stream SGR-styled content (colored transcript + styled live region). The
+// terminal strips SGR and screen() excludes the escapes (they parse to
+// zero-width style), so this verifies the core's SGR parse/emit/diff keeps the
+// visible grid consistent with the intended frame across many frames.
+function styledStream(cols, rows) {
+  const ESC = String.fromCharCode(27);
+  const color = (n, s) => `${ESC}[${n}m${s}${ESC}[0m`;
+  const steps = [];
+  for (let i = 0; i < 120; i += 1) {
+    steps.push((r) => {
+      r.append(`${color(31 + (i % 7), "log " + i)} plain ${color(1, "b" + i)}\n`);
+      r.setLive(`${color(32, "status")} ${color(33, String(i))} ${color(36, "sp" + (i % 4))}`);
+    });
+  }
+  return runScenario("styled-stream", cols, rows, steps);
+}
+
 function wrapping(cols, rows) {
   const long = "x".repeat(cols * 3 + 7);
   const steps = [];
@@ -545,6 +562,7 @@ async function main() {
     wideUnicode,
     scrollbackOverflow,
     wrapping,
+    styledStream,
     resizeMidstream,
     resizeReflow,
   ];
