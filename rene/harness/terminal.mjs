@@ -172,6 +172,17 @@ export class Terminal {
 
   /** Parse and dispatch one escape sequence starting at `start`; return next i. */
   _handleEscape(s, start) {
+    // OSC (ESC ]) — e.g. window-title sequences conpty emits. Consume up to a
+    // BEL or an ST (ESC \\) terminator without rendering anything.
+    if (s[start + 1] === "]") {
+      let j = start + 2;
+      while (j < s.length && s[j] !== "\x07" && !(s[j] === "\x1b" && s[j + 1] === "\\")) {
+        j += 1;
+      }
+      if (s[j] === "\x07") return j + 1;
+      if (s[j] === "\x1b") return j + 2;
+      return j;
+    }
     if (s[start + 1] !== "[") {
       // Non-CSI escape: skip ESC and the following byte (best-effort).
       return start + 2;

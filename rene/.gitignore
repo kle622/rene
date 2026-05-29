@@ -13,3 +13,6 @@ npm/binding.d.ts
 
 # Compiled TS outputs (tsc emits to npm/dist/)
 npm/dist/
+
+# transient real-PTY smoke app
+harness/_pty_app.mjs

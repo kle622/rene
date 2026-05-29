@@ -10,6 +10,9 @@
 // Exits non-zero on any frame mismatch so it doubles as a correctness test.
 
 import { performance } from "node:perf_hooks";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { RenderCore as Rene } from "../npm/dist/core.js";
 import * as reneApi from "../npm/dist/index.js";
 import { Terminal, diffGrids } from "./terminal.mjs";
@@ -414,6 +417,69 @@ async function driveFramesToGrids(renderFn, buildFrame, n, cols, rows) {
   return grids;
 }
 
+// Real-PTY path: render a Rene app through an actual pseudo-terminal (node-pty,
+// optional), so the app sees a true TTY (isTTY, real columns/rows, conpty/
+// winpty on Windows). Captures the PTY's bytes and parses them with the
+// emulator to confirm Rene drives a real terminal correctly. Skipped if
+// node-pty isn't installed.
+async function ptySmoke(cols, rows) {
+  let pty;
+  try {
+    pty = await import("node-pty");
+  } catch {
+    return { available: false };
+  }
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const appPath = path.join(dir, "_pty_app.mjs");
+  try {
+    fs.writeFileSync(
+      appPath,
+      [
+        'import React from "react";',
+        'import { render, Box, Text } from "../npm/dist/index.js";',
+        "const h = React.createElement;",
+        'render(h(Box, { borderStyle: "round" }, h(Text, { color: "green" }, "pty ok")), { exitOnCtrlC: false });',
+        "// Exit without unmounting so the rendered frame stays on screen for capture.",
+        "setTimeout(() => process.exit(0), 150);",
+        "",
+      ].join("\n"),
+    );
+    const child = pty.spawn(process.execPath, [appPath], { cols, rows, cwd: dir });
+    let buf = "";
+    child.onData((d) => (buf += d));
+    await new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      child.onExit(finish);
+      setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          /* ignore */
+        }
+        finish();
+      }, 2500);
+    });
+    const term = new Terminal(cols, rows);
+    term.write(buf);
+    const visible = term.rowTexts().join("\n");
+    return { available: true, ok: visible.includes("pty ok"), rows: term.rowTexts() };
+  } catch (err) {
+    return { available: true, error: err.message };
+  } finally {
+    try {
+      fs.unlinkSync(appPath);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 // Frame-over-frame parity: a stateful-looking app (content changes each frame)
 // driven through both renderers; every frame's visible grid must match.
 async function inkFrameParity(cols, rows) {
@@ -558,6 +624,18 @@ async function main() {
       }
       console.log(`  ${fmatched}/${fp.frames.length} frames match Ink across a stateful sequence.`);
     }
+  }
+
+  console.log("\n=== Real PTY (node-pty, optional) ===\n");
+  const ptyResult = await ptySmoke(cols, rows);
+  if (!ptyResult.available) {
+    console.log("  node-pty not installed (optional) — skipping real-PTY check.");
+  } else if (ptyResult.error) {
+    console.log(`  PTY smoke errored (non-fatal): ${ptyResult.error}`);
+  } else if (ptyResult.ok) {
+    console.log("  Rene renders correctly through a real pseudo-terminal (isTTY, conpty/winpty).");
+  } else {
+    console.log("  PTY smoke: expected text not found:", JSON.stringify(ptyResult.rows));
   }
 
   console.log("\nAll Rene self-consistency scenarios passed.\n");
