@@ -142,6 +142,32 @@ function resizeMidstream(cols, rows) {
   return runScenario("resize-midstream", cols, rows, steps);
 }
 
+// Resize with content that must reflow: long lines wrap differently at each
+// width, exercising the raw-text re-layout on the full redraw.
+function resizeReflow(cols, rows) {
+  const steps = [];
+  const longLine = (i) => `${"word".repeat(8)} line ${i} ${"tail".repeat(6)}`;
+  for (let i = 0; i < 30; i += 1) {
+    steps.push((r) => {
+      r.append(`${longLine(i)}\n`);
+      r.setLive(`a fairly long status line that may wrap ${i}`);
+    });
+  }
+  for (const w of [Math.max(8, cols - 20), cols + 25, Math.max(6, cols - 30), cols]) {
+    steps.push((r, t) => {
+      r.resize(w, rows);
+      t.resize(w, rows);
+    });
+    for (let i = 0; i < 10; i += 1) {
+      steps.push((r) => {
+        r.append(`${longLine(i)} @${w}\n`);
+        r.setLive(`reflow status @${w} #${i} ${"z".repeat(10)}`);
+      });
+    }
+  }
+  return runScenario("resize-reflow", cols, rows, steps);
+}
+
 // --- memory scenario: long continuous stream, check flat memory ---
 
 function memoryRun(cols, rows, iterations) {
@@ -272,6 +298,7 @@ async function main() {
     scrollbackOverflow,
     wrapping,
     resizeMidstream,
+    resizeReflow,
   ];
 
   const results = [];
