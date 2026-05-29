@@ -66,4 +66,25 @@ function fakeStdout(columns = 40, rows = 10) {
   assert.ok(core.flush().length > 0, "core flush works");
 }
 
+// 5. patchConsole routes console.* above the live region (into the transcript).
+{
+  const stdout = fakeStdout();
+  const inst = render(h(Text, null, "ui"), { stdout, exitOnCtrlC: false, patchConsole: true });
+  console.log("logged via console");
+  inst.unmount();
+  assert.ok(stdout.text().includes("logged via console"), "console output routed to terminal");
+  // console restored after unmount
+  assert.strictEqual(typeof console.log, "function", "console.log restored");
+}
+
+// 6. debug mode writes the plain frame (no ANSI escapes).
+{
+  const stdout = fakeStdout();
+  const inst = render(h(Text, null, "plainframe"), { stdout, exitOnCtrlC: false, debug: true });
+  inst.unmount();
+  const out = stdout.text();
+  assert.ok(out.includes("plainframe"), "debug frame rendered");
+  assert.ok(!out.includes(String.fromCharCode(27)), "debug output has no ANSI escapes");
+}
+
 console.log("ok - Ink-compatible API renders through the streaming core");

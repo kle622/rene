@@ -6,6 +6,7 @@
  * bytes are written to stdout.
  */
 import { EventEmitter } from "node:events";
+import { format } from "node:util";
 import { createElement, type ReactNode } from "react";
 import { App } from "./app.js";
 import { RenderCore } from "./core.js";
@@ -35,6 +36,8 @@ export function render(tree: ReactNode, options: RenderOptions = {}): Instance {
   const stderr = options.stderr ?? process.stderr;
   const stdin = options.stdin ?? process.stdin;
   const exitOnCtrlC = options.exitOnCtrlC ?? true;
+  const patchConsoleOption = options.patchConsole ?? true;
+  const debug = options.debug ?? false;
 
   const width = stdout.columns ?? 80;
   const height = stdout.rows ?? 24;
@@ -54,9 +57,44 @@ export function render(tree: ReactNode, options: RenderOptions = {}): Instance {
       staticCount = staticLines.length;
     }
     core.setLive(output);
+    if (debug) {
+      // Debug mode: write the full plain frame each render (no ANSI diffing),
+      // which is convenient for snapshotting/inspection. We still advance the
+      // core's state via flush so transcript/scroll bookkeeping stays correct.
+      core.flush();
+      stdout.write(output + "\n");
+      return;
+    }
     const buf = core.flush();
     if (buf.length > 0) {
       stdout.write(buf);
+    }
+  }
+
+  // patchConsole: route console.* output above the live region by appending it
+  // to the scrollback transcript (matching Ink, where logs scroll into history
+  // above the UI). Restored on unmount.
+  type ConsoleMethod = "log" | "info" | "warn" | "error" | "debug" | "dir" | "trace";
+  const consoleMethods: ConsoleMethod[] = ["log", "info", "warn", "error", "debug", "dir", "trace"];
+  const originalConsole: Partial<Record<ConsoleMethod, (...args: unknown[]) => void>> = {};
+  function patchConsole(): void {
+    if (!patchConsoleOption) {
+      return;
+    }
+    for (const method of consoleMethods) {
+      originalConsole[method] = console[method] as (...args: unknown[]) => void;
+      console[method] = (...args: unknown[]) => {
+        core.append(format(...args) + "\n");
+        performRender();
+      };
+    }
+  }
+  function restoreConsole(): void {
+    for (const method of consoleMethods) {
+      const original = originalConsole[method];
+      if (original) {
+        console[method] = original as never;
+      }
     }
   }
 
@@ -139,6 +177,7 @@ export function render(tree: ReactNode, options: RenderOptions = {}): Instance {
         return;
       }
       isUnmounted = true;
+      restoreConsole();
       reconciler.updateContainer(null, root, null, () => {});
       if (typeof stdout.off === "function") {
         stdout.off("resize", onResize);
@@ -168,6 +207,7 @@ export function render(tree: ReactNode, options: RenderOptions = {}): Instance {
     },
   };
 
+  patchConsole();
   reconciler.updateContainer(wrap(tree), root, null, () => {});
   return instance;
 }
