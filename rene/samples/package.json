@@ -1,0 +1,12 @@
+{
+  "name": "rene-samples",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Sample apps demonstrating Rene (a drop-in, faster Ink).",
+  "scripts": {
+    "hello": "node hello.mjs",
+    "dashboard": "node dashboard.mjs",
+    "tetris": "node tetris.mjs"
+  }
+}
