@@ -37,6 +37,17 @@ export {
 } from "./hooks.js";
 export type { Key, UseInputOptions, UseFocusOptions } from "./hooks.js";
 
+// Context-value types. Ink exports these as `AppProps`/`StdinProps`/
+// `StdoutProps`/`StderrProps` (the shapes `useApp`/`useStd*` return); ours match
+// field-for-field, so we re-export them under Ink's public names for drop-in
+// type compatibility (`import type { StdinProps } from "rene"`).
+export type {
+  AppContextValue as AppProps,
+  StdinContextValue as StdinProps,
+  StdoutContextValue as StdoutProps,
+  StderrContextValue as StderrProps,
+} from "./contexts.js";
+
 // Utilities & types
 export { measureElement } from "./measure.js";
 export type { Dimensions } from "./measure.js";

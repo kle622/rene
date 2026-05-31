@@ -19,11 +19,12 @@ rene/
 ## Build & test (run from `rene/`)
 
 ```sh
-cargo test -p rene                       # 62 Rust core tests
+cargo test -p rene                       # Rust core tests (67)
 cargo clippy --workspace                 # lint
 npm --prefix npm run build               # napi -> binding.cjs + .node, then tsc -> dist/
 npm --prefix npm test                    # Ink-layer smoke + unit + integration
 node --expose-gc harness/index.mjs       # self-consistency + Ink parity + metrics + PTY
+node harness/api-parity.mjs              # API-surface parity with Ink (value exports + Instance)
 ```
 
 The npm package is **ESM** (`"type": "module"`); the napi addon is CommonJS (`binding.cjs`, loaded via `createRequire`). Relative imports carry explicit `.js` extensions (NodeNext).

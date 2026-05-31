@@ -33,13 +33,19 @@ export type Instance = {
   cleanup: () => void;
 };
 
-export function render(tree: ReactNode, options: RenderOptions = {}): Instance {
-  const stdout = options.stdout ?? process.stdout;
-  const stderr = options.stderr ?? process.stderr;
-  const stdin = options.stdin ?? process.stdin;
-  const exitOnCtrlC = options.exitOnCtrlC ?? true;
-  const patchConsoleOption = options.patchConsole ?? true;
-  const debug = options.debug ?? false;
+export function render(tree: ReactNode, options: RenderOptions | NodeJS.WriteStream = {}): Instance {
+  // Ink accepts a WriteStream as the second argument as shorthand for
+  // `{ stdout: stream }`; a RenderOptions object never has a `write` method.
+  const opts: RenderOptions =
+    typeof (options as NodeJS.WriteStream).write === "function"
+      ? { stdout: options as NodeJS.WriteStream }
+      : (options as RenderOptions);
+  const stdout = opts.stdout ?? process.stdout;
+  const stderr = opts.stderr ?? process.stderr;
+  const stdin = opts.stdin ?? process.stdin;
+  const exitOnCtrlC = opts.exitOnCtrlC ?? true;
+  const patchConsoleOption = opts.patchConsole ?? true;
+  const debug = opts.debug ?? false;
 
   const width = stdout.columns ?? 80;
   const height = stdout.rows ?? 24;
