@@ -55,8 +55,15 @@ export function render(tree: ReactNode, options: RenderOptions = {}): Instance {
   };
 
   let staticCount = 0;
+  let lastFrameRows = 0;
   function performRender(): void {
+    // During unmount React commits an empty tree; don't render it — Ink leaves
+    // the final frame on screen rather than erasing it.
+    if (isUnmounted) {
+      return;
+    }
     const { staticLines, output } = renderToOutput(container.node, core.width);
+    lastFrameRows = output.length > 0 ? output.split("\n").length : 0;
     if (staticLines.length > staticCount) {
       const fresh = staticLines.slice(staticCount);
       core.append(fresh.join("\n") + "\n");
@@ -208,6 +215,11 @@ export function render(tree: ReactNode, options: RenderOptions = {}): Instance {
         stdin.off("data", handleData);
         stdin.pause();
         rawModeRefs = 0;
+      }
+      // Leave the final frame on screen (Ink does not erase on exit) and drop
+      // the cursor onto a fresh line below it so the next prompt is clean.
+      if (lastFrameRows > 0) {
+        stdout.write("\r\n");
       }
       if (error instanceof Error) {
         rejectExit(error);

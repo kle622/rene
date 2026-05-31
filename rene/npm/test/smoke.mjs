@@ -119,6 +119,17 @@ function fakeStdout(columns = 40, rows = 10) {
   assert.ok(out.includes("a:") && out.includes("b:"), "focusable items rendered");
 }
 
+// 7b. Unmount leaves the final frame on screen (like Ink), not an erase.
+{
+  const stdout = fakeStdout();
+  const inst = render(h(Text, null, "keepme"), { stdout, exitOnCtrlC: false });
+  const beforeLen = stdout.text().length;
+  inst.unmount();
+  const after = stdout.text();
+  assert.ok(after.includes("keepme"), "final frame content remains after unmount");
+  assert.ok(after.length - beforeLen <= 2, "unmount writes only a trailing newline, not a clearing redraw");
+}
+
 // 8. A render error rejects waitUntilExit().
 {
   const stdout = fakeStdout();
