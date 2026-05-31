@@ -123,6 +123,35 @@ function styledStream(cols, rows) {
   return runScenario("styled-stream", cols, rows, steps);
 }
 
+// A tall, multi-line live region (a whole UI ~16 rows) that updates every frame
+// while transcript logs (longer than the live rows) stream in above it — the
+// dashboard sample's shape, at its dimensions (64x24). Stresses erase-and-redraw
+// of a large dynamic block interleaved with appends.
+function tallLive() {
+  const spin = ["|", "/", "-", "\\"];
+  const steps = [];
+  for (let i = 0; i < 150; i += 1) {
+    steps.push((r) => {
+      if (i % 4 === 0) r.append(`compiled module #${i} (${(i * 7) % 50}ms) some longer log text here\n`);
+      const live = [
+        "┌── Dashboard ──────────────────────────────────────────────┐",
+        `│ tick ${String(i).padStart(5)}                                          │`,
+        "│                                                            │",
+        "│ ┌── menu ──┐  ┌── stats ───────────────────────────────┐  │",
+        "│ │ Overview │  │ status   " + spin[i % 4] + " running                    │  │",
+        `│ │ Build    │  │ prog ${"#".repeat(i % 12)}${" ".repeat(12 - (i % 12))}                  │  │`,
+        "│ │ Tests    │  │ health   ok                            │  │",
+        "│ │ Deploy   │  │                                        │  │",
+        "│ └──────────┘  └────────────────────────────────────────┘  │",
+        "└────────────────────────────────────────────────────────────┘",
+        `hint: q to quit   tick ${i}`,
+      ].join("\n");
+      r.setLive(live);
+    });
+  }
+  return runScenario("tall-live", 64, 24, steps);
+}
+
 function wrapping(cols, rows) {
   const long = "x".repeat(cols * 3 + 7);
   const steps = [];
@@ -563,6 +592,7 @@ async function main() {
     scrollbackOverflow,
     wrapping,
     styledStream,
+    tallLive,
     resizeMidstream,
     resizeReflow,
   ];

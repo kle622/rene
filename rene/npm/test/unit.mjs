@@ -114,6 +114,31 @@ test("Static is detected anywhere in the tree (not just root)", () => {
   assert.strictEqual(output, "dyn"); // static excluded from dynamic flow
 });
 
+test("Static content never leaks into the dynamic frame (multi-item)", () => {
+  // Regression: the static layout pass leaves cached-layout stubs on static
+  // nodes; the dynamic paint must skip them or static items past the dynamic
+  // content's rows bleed into the live frame.
+  const root = createNode("ink-root");
+  const app = createNode("ink-box");
+  app.style = { flexDirection: "column" };
+  const sb = createNode("ink-box");
+  sb.staticNode = sb;
+  for (const label of ["log0", "log1", "log2"]) {
+    const t = createNode("ink-text");
+    appendChildNode(t, createTextNode(label));
+    appendChildNode(sb, t);
+  }
+  const live = createNode("ink-text");
+  appendChildNode(live, createTextNode("LIVE"));
+  appendChildNode(app, sb);
+  appendChildNode(app, live);
+  appendChildNode(root, app);
+
+  const { staticLines, output } = renderToOutput(root, 30);
+  assert.deepStrictEqual(staticLines, ["log0", "log1", "log2"]);
+  assert.strictEqual(output, "LIVE"); // no log lines leak into the dynamic frame
+});
+
 // --- components map to the expected host tree ---
 
 test("Text maps to an ink-text element carrying style", () => {

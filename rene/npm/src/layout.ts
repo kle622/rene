@@ -455,6 +455,13 @@ function paint(node: DOMElement, offsetX: number, offsetY: number, grid: Grid, c
     if (child.nodeName === "#text" || child.style.display === "none") {
       continue;
     }
+    // Skip static subtrees: buildNode excludes them from the Yoga tree, but a
+    // separate static layout pass may have left a cached-layout stub on their
+    // yogaNode — without this guard, paint would draw the static content into
+    // the dynamic grid.
+    if (child.staticNode) {
+      continue;
+    }
     paint(child, left, top, grid, childClip);
   }
 }
