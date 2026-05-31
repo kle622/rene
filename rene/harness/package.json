@@ -6,7 +6,8 @@
   "description": "Comparison and benchmark harness: drive Rene (and Ink) through a headless terminal, diff frames, and measure bytes/latency/memory.",
   "scripts": {
     "start": "node --expose-gc index.mjs",
-    "test": "node --expose-gc index.mjs"
+    "test": "node --expose-gc index.mjs",
+    "bench": "node --expose-gc bench.mjs"
   },
   "dependencies": {
     "string-width": "^7.2.0"
