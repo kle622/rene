@@ -262,3 +262,111 @@ fn streaming_partial_then_flush_roundtrips_screen() {
     r.flush();
     assert_eq!(row_texts(&r), vec!["downloading...done", "", ""]);
 }
+
+// --- structured live-cell path (Part B): set_live_cells ---
+
+/// Feed a structured live frame: `rows` is the physical rows, each a list of
+/// `(cluster, sgr)` glyphs where `sgr` is the SGR open sequence for that glyph
+/// (`""` = default). Mirrors what the JS layer marshals across napi.
+fn feed_cells(r: &mut Renderer, rows: &[&[(&str, &str)]]) {
+    let mut text = String::new();
+    let mut offsets: Vec<u32> = vec![0];
+    let mut row_lengths: Vec<u16> = Vec::new();
+    let mut style_table: Vec<String> = Vec::new();
+    let mut style_index: Vec<u16> = Vec::new();
+    for row in rows {
+        row_lengths.push(row.len() as u16);
+        for (g, sgr) in row.iter() {
+            text.push_str(g);
+            offsets.push(text.len() as u32);
+            let idx = match style_table.iter().position(|s| s == sgr) {
+                Some(i) => i,
+                None => {
+                    style_table.push((*sgr).to_string());
+                    style_table.len() - 1
+                }
+            };
+            style_index.push(idx as u16);
+        }
+    }
+    let styles: Vec<Style> = style_table.iter().map(|s| crate::sgr::parse_sequence(s)).collect();
+    r.set_live_cells(text.as_bytes(), &offsets, &row_lengths, &styles, &style_index);
+}
+
+#[test]
+fn set_live_cells_matches_string_path_bytes_and_screen() {
+    // Bold-red "hi" then default " there" on one row wide enough not to wrap.
+    let mut a = Renderer::new(20, 3, plain());
+    a.set_live("\x1b[1;31mhi\x1b[0m there");
+
+    let mut b = Renderer::new(20, 3, plain());
+    feed_cells(
+        &mut b,
+        &[&[
+            ("h", "\x1b[1;31m"),
+            ("i", "\x1b[1;31m"),
+            (" ", ""),
+            ("t", ""),
+            ("h", ""),
+            ("e", ""),
+            ("r", ""),
+            ("e", ""),
+        ]],
+    );
+
+    assert_eq!(row_texts(&a), row_texts(&b));
+    assert_eq!(a.screen(), b.screen(), "screen (text+width+style) must match");
+    assert_eq!(a.flush(), b.flush(), "flush bytes must be identical");
+}
+
+#[test]
+fn set_live_cells_wide_and_cluster_match_string_path() {
+    // Wide CJK + a multi-scalar emoji cluster (exercises width measurement,
+    // interning, and the screen() re-intern path against the persistent pool).
+    let mut a = Renderer::new(20, 2, plain());
+    a.set_live("中a👍🏽b");
+
+    let mut b = Renderer::new(20, 2, plain());
+    feed_cells(&mut b, &[&[("中", ""), ("a", ""), ("👍🏽", ""), ("b", "")]]);
+
+    assert_eq!(row_texts(&a), row_texts(&b));
+    assert_eq!(a.screen(), b.screen());
+    assert_eq!(a.flush(), b.flush());
+}
+
+#[test]
+fn set_live_cells_diff_matches_string_path_across_frames() {
+    // Drive both paths through an evolving sequence; the per-frame diff bytes
+    // must be identical (cross-frame cluster-id stability + diff equivalence).
+    let frames_str = ["abc", "aXc", "aXc\nY"];
+    let frames_cells: [&[&[(&str, &str)]]; 3] = [
+        &[&[("a", ""), ("b", ""), ("c", "")]],
+        &[&[("a", ""), ("X", ""), ("c", "")]],
+        &[&[("a", ""), ("X", ""), ("c", "")], &[("Y", "")]],
+    ];
+    let mut a = Renderer::new(20, 4, plain());
+    let mut b = Renderer::new(20, 4, plain());
+    for i in 0..frames_str.len() {
+        a.set_live(frames_str[i]);
+        feed_cells(&mut b, frames_cells[i]);
+        assert_eq!(a.flush(), b.flush(), "frame {i} flush bytes differ");
+    }
+}
+
+#[test]
+fn set_live_cells_empty_frame_is_blank_row() {
+    let mut r = Renderer::new(10, 3, plain());
+    r.append("log\n");
+    feed_cells(&mut r, &[]); // zero rows == empty live frame
+    assert_eq!(row_texts(&r), vec!["log", "", ""]);
+}
+
+#[test]
+fn set_live_then_string_supersedes_cells() {
+    // A string set_live after a structured one must take over (live_rows reset).
+    let mut r = Renderer::new(10, 2, plain());
+    feed_cells(&mut r, &[&[("a", ""), ("b", "")]]);
+    assert_eq!(row_texts(&r), vec!["ab", ""]);
+    r.set_live("zz");
+    assert_eq!(row_texts(&r), vec!["zz", ""]);
+}

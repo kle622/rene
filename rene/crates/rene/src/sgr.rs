@@ -151,6 +151,47 @@ pub fn write_reset(out: &mut Vec<u8>) {
     out.extend_from_slice(b"\x1b[0m");
 }
 
+/// Parse a single SGR open sequence (`ESC [ params m`) into a [`Style`], applied
+/// from the default. Used by the structured live-cell path: the JS layer sends
+/// each distinct cell style as exactly the SGR sequence it would otherwise have
+/// inlined (`styleToOpen`), so parsing it from a clean slate reproduces the same
+/// per-cell `Style` the inline scanner in `layout` would have produced (which
+/// always resets between styles). An empty or malformed sequence is the default.
+pub fn parse_sequence(seq: &str) -> Style {
+    let mut style = Style::new();
+    let bytes = seq.as_bytes();
+    if bytes.len() < 3 || bytes[0] != 0x1b || bytes[1] != b'[' {
+        return style; // "" or not a CSI sequence → default
+    }
+    let mut params: Vec<u16> = Vec::new();
+    let mut num: u32 = 0;
+    let mut has_digit = false;
+    let mut i = 2;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c.is_ascii_digit() {
+            num = num.saturating_mul(10).saturating_add((c - b'0') as u32);
+            has_digit = true;
+        } else if c == b';' {
+            params.push(num.min(u16::MAX as u32) as u16);
+            num = 0;
+            has_digit = false;
+        } else if c == b'm' {
+            if has_digit || !params.is_empty() {
+                params.push(num.min(u16::MAX as u32) as u16);
+            } else {
+                params.push(0); // `ESC[m` == `ESC[0m`
+            }
+            apply_params(&params, &mut style);
+            break;
+        } else {
+            break; // unexpected byte: bail with what parsed so far
+        }
+        i += 1;
+    }
+    style
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

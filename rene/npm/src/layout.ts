@@ -10,7 +10,7 @@
  * this step is correct geometry + text placement.
  */
 import Yoga from "yoga-layout";
-import stringWidth from "string-width";
+import { stringWidth } from "./width.js";
 import type { DOMElement, DOMNode } from "./dom.js";
 import type { Styles } from "./styles.js";
 import { squashText, truncate, widestLine, wrapText } from "./text.js";
@@ -298,29 +298,27 @@ function intersectClip(a: Clip, b: { x0: number; y0: number; x1: number; y1: num
   };
 }
 
-function writeText(grid: Grid, x: number, y: number, text: string, sgr: string, clip: Clip): void {
+/** Place a single, already-segmented grapheme `ch` of display width `w` at
+ *  `(x, y)`. A zero-width cluster folds onto the previous cell; a wide glyph
+ *  (`w === 2`) fills the continuation column. The caller supplies `w` (it was
+ *  measured during the wrap walk), so this avoids re-segmenting/re-measuring. */
+function placeGrapheme(grid: Grid, x: number, y: number, ch: string, w: number, sgr: string, clip: Clip): void {
   if (y < 0 || x < 0) return;
   if (!grid[y]) grid[y] = [];
   const row = grid[y];
-  let col = x;
-  for (const { segment } of SEGMENTER.segment(text)) {
-    if (segment === "\n") continue;
-    const w = stringWidth(segment);
-    if (w === 0) {
-      // fold zero-width onto previous cell if any
-      const prev = row[col - 1];
-      if (col > 0 && prev !== undefined && prev.ch !== "") {
-        prev.ch += segment;
-      }
-      continue;
+  if (w === 0) {
+    // fold zero-width onto previous cell if any
+    const prev = row[x - 1];
+    if (x > 0 && prev !== undefined && prev.ch !== "") {
+      prev.ch += ch;
     }
-    if (inClip(clip, col, y)) {
-      row[col] = { ch: segment, sgr };
-      for (let k = 1; k < w; k += 1) {
-        if (inClip(clip, col + k, y)) row[col + k] = { ch: "", sgr: "" };
-      }
+    return;
+  }
+  if (inClip(clip, x, y)) {
+    row[x] = { ch, sgr };
+    for (let k = 1; k < w; k += 1) {
+      if (inClip(clip, x + k, y)) row[x + k] = { ch: "", sgr: "" };
     }
-    col += w;
   }
 }
 
@@ -407,12 +405,15 @@ function paint(node: DOMElement, offsetX: number, offsetY: number, grid: Grid, c
     const baseTop = Math.round(top);
     for (let i = 0; i < lines.length; i += 1) {
       let col = baseLeft;
+      const rowY = baseTop + i;
       for (const { segment } of SEGMENTER.segment(lines[i])) {
         while (si < spans.length && spans[si].g !== segment) si += 1;
         const sgr = si < spans.length ? spans[si].sgr : "";
         if (si < spans.length) si += 1;
-        writeText(grid, col, baseTop + i, segment, sgr, clip);
-        col += stringWidth(segment);
+        if (segment === "\n") continue; // wrapped lines have no newline; guard anyway
+        const w = stringWidth(segment);
+        placeGrapheme(grid, col, rowY, segment, w, sgr, clip);
+        col += w;
       }
     }
     return;
@@ -494,15 +495,133 @@ function gridToLines(grid: Grid, height: number): string[] {
 }
 
 /**
- * Lay out the container's **dynamic** tree (the persistent Yoga nodes the
- * reconciler maintains) and paint it to terminal rows. Runs ONE calculateLayout
- * per frame — no tree build/free. `<Static>` subtrees are orphan Yoga roots
- * (not children of the container), so they are excluded here and laid out by
- * `layoutNodesToLines` separately.
+ * A live frame encoded as flat typed arrays for the streaming core's structured
+ * `setLiveCells` path, bypassing the SGR-string build here and the core's
+ * re-parse. Layout:
+ * - `text`: UTF-8 bytes of every glyph cluster concatenated (lead glyphs and
+ *   interior-gap spaces; wide-glyph continuations contribute no bytes);
+ * - `glyphOffsets`: `glyphCount + 1` byte offsets into `text` (glyph `i` spans
+ *   `[offsets[i], offsets[i + 1])`);
+ * - `rowLengths`: glyphs per physical row (its length is the row count);
+ * - `styleTable`: the distinct cell styles as SGR open sequences (`""` =
+ *   default), parsed once by the core;
+ * - `styleIndex`: per-glyph index into `styleTable`.
  */
-export function layoutContainerDynamic(root: DOMElement, width: number): string[] {
+export type LiveCells = {
+  text: Buffer;
+  glyphOffsets: Uint32Array;
+  rowLengths: Uint16Array;
+  styleTable: string[];
+  styleIndex: Uint16Array;
+  /** Physical row count (== `rowLengths.length`); the dynamic block's height. */
+  rows: number;
+};
+
+/** UTF-8 byte length of a single glyph cluster, with an ASCII fast path. */
+function glyphByteLen(s: string): number {
+  if (s.length === 1 && s.charCodeAt(0) < 0x80) return 1;
+  return Buffer.byteLength(s, "utf8");
+}
+
+/**
+ * Encode a painted cell grid into structured {@link LiveCells}, applying the
+ * same rules as {@link gridToLines} so the result is byte-equivalent: wide-glyph
+ * continuations are skipped (the core re-expands them), interior gaps become
+ * default-styled spaces, and trailing blanks are dropped. Produces exactly
+ * `height` rows (matching the string path's line count).
+ */
+function gridToCells(grid: Grid, height: number): LiveCells {
+  const chunks: string[] = [];
+  let byteLen = 0;
+  const offsets: number[] = [0];
+  const rowLengths: number[] = [];
+  const styleIndex: number[] = [];
+  const styleTable: string[] = [];
+  const styleMap = new Map<string, number>();
+  const styleIdOf = (sgr: string): number => {
+    let id = styleMap.get(sgr);
+    if (id === undefined) {
+      id = styleTable.length;
+      styleTable.push(sgr);
+      styleMap.set(sgr, id);
+    }
+    return id;
+  };
+
+  for (let y = 0; y < height; y += 1) {
+    const row = grid[y];
+    let count = 0;
+    if (row) {
+      // Last column holding a real (non-continuation) glyph; trailing blanks
+      // beyond it are dropped (matching gridToLines).
+      let end = -1;
+      for (let col = 0; col < row.length; col += 1) {
+        const cell = row[col];
+        if (cell !== undefined && cell.ch !== "") end = col;
+      }
+      for (let col = 0; col <= end; col += 1) {
+        const cell = row[col];
+        if (cell !== undefined && cell.ch === "") continue; // wide-glyph continuation
+        const ch = cell === undefined ? " " : cell.ch; // interior gap → default space
+        const sgr = cell === undefined ? "" : cell.sgr;
+        chunks.push(ch);
+        byteLen += glyphByteLen(ch);
+        offsets.push(byteLen);
+        styleIndex.push(styleIdOf(sgr));
+        count += 1;
+      }
+    }
+    rowLengths.push(count);
+  }
+
+  return {
+    text: Buffer.from(chunks.join(""), "utf8"),
+    glyphOffsets: Uint32Array.from(offsets),
+    rowLengths: Uint16Array.from(rowLengths),
+    styleTable,
+    styleIndex: Uint16Array.from(styleIndex),
+    rows: rowLengths.length,
+  };
+}
+
+/** Reconstruct the styled frame string from {@link LiveCells} (for debug
+ *  rendering). Mirrors {@link gridToLines}'s SGR-transition encoding, so the
+ *  result equals what the string path would have produced. */
+export function liveCellsToString(live: LiveCells): string {
+  const dec = new TextDecoder();
+  const lines: string[] = [];
+  let gi = 0;
+  for (let r = 0; r < live.rowLengths.length; r += 1) {
+    const n = live.rowLengths[r];
+    let line = "";
+    let current = "";
+    for (let k = 0; k < n; k += 1, gi += 1) {
+      const ch = dec.decode(live.text.subarray(live.glyphOffsets[gi], live.glyphOffsets[gi + 1]));
+      const code = live.styleTable[live.styleIndex[gi]] ?? "";
+      if (code !== current) {
+        if (current !== "") line += RESET;
+        if (code !== "") line += code;
+        current = code;
+      }
+      line += ch;
+    }
+    if (current !== "") line += RESET;
+    lines.push(line);
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Lay out the container's **dynamic** tree (the persistent Yoga nodes the
+ * reconciler maintains) into a painted cell grid. Runs ONE calculateLayout per
+ * frame — no tree build/free. `<Static>` subtrees are orphan Yoga roots (not
+ * children of the container), so they are excluded here and laid out by
+ * `layoutNodesToLines` separately. Returns the grid plus the frame height (the
+ * row count, including trailing blank rows the viewport implies).
+ */
+function buildDynamicGrid(root: DOMElement, width: number): { grid: Grid; height: number } {
   const yn = root.yogaNode as YogaNode;
-  if (!yn) return [""];
+  if (!yn) return { grid: [], height: 0 };
   yn.setWidth(width);
   yn.calculateLayout(width, undefined, Yoga.DIRECTION_LTR);
 
@@ -513,7 +632,22 @@ export function layoutContainerDynamic(root: DOMElement, width: number): string[
     paint(child, 0, 0, grid, undefined);
   }
   const height = Math.max(Math.round(yn.getComputedHeight()), grid.length);
+  return { grid, height };
+}
+
+/** Lay out the dynamic tree and serialize it to terminal rows (string path).
+ *  Retained for tooling/debug; the live render path uses {@link layoutContainerDynamicCells}. */
+export function layoutContainerDynamic(root: DOMElement, width: number): string[] {
+  const { grid, height } = buildDynamicGrid(root, width);
   return gridToLines(grid, height);
+}
+
+/** Lay out the dynamic tree and encode it as structured cells for the streaming
+ *  core's `setLiveCells` — skipping the SGR-string build (and the core's
+ *  re-parse). The encoding is byte-equivalent to `layoutContainerDynamic`. */
+export function layoutContainerDynamicCells(root: DOMElement, width: number): LiveCells {
+  const { grid, height } = buildDynamicGrid(root, width);
+  return gridToCells(grid, height);
 }
 
 /**

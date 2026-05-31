@@ -3,7 +3,7 @@
  * descendants into a string (applying `<Transform>`), and wrapping text to a
  * column width using display width (so wide chars and clusters count correctly).
  */
-import stringWidth from "string-width";
+import { stringWidth } from "./width.js";
 import type { DOMNode } from "./dom.js";
 
 const SEGMENTER = new Intl.Segmenter("en", { granularity: "grapheme" });

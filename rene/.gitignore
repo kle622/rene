@@ -16,3 +16,6 @@ npm/dist/
 
 # transient real-PTY smoke app
 harness/_pty_app.mjs
+
+# CPU profiler output (`node --cpu-prof-dir=harness/prof`)
+harness/prof/

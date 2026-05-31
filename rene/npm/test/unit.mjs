@@ -11,7 +11,7 @@ import {
   insertBeforeNode,
 } from "../dist/dom.js";
 import { renderToOutput } from "../dist/output.js";
-import { mountYoga } from "../dist/layout.js";
+import { mountYoga, liveCellsToString } from "../dist/layout.js";
 import { wrapText, widestLine, truncate } from "../dist/text.js";
 import { measureElement } from "../dist/index.js";
 import { styleToOpen, setColorDepth } from "../dist/ansi.js";
@@ -23,7 +23,10 @@ const ESC = String.fromCharCode(27);
 // before laying the tree out. `mountYoga` mirrors that one-time attachment.
 function render(root, width) {
   mountYoga(root);
-  return renderToOutput(root, width);
+  const { staticLines, live } = renderToOutput(root, width);
+  // The dynamic frame is now structured cells; decode it back to the styled
+  // string these tests assert on (byte-equivalent to the old string path).
+  return { staticLines, live, output: liveCellsToString(live) };
 }
 
 let passed = 0;

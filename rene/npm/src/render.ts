@@ -13,7 +13,7 @@ import { RenderCore } from "./core.js";
 import { createNode } from "./dom.js";
 import { reconciler, type Container } from "./reconciler.js";
 import { renderToOutput } from "./output.js";
-import { createContainerYoga, freeYogaNode } from "./layout.js";
+import { createContainerYoga, freeYogaNode, liveCellsToString } from "./layout.js";
 import { setColorDepth } from "./ansi.js";
 
 export type RenderOptions = {
@@ -67,20 +67,20 @@ export function render(tree: ReactNode, options: RenderOptions = {}): Instance {
     if (isUnmounted) {
       return;
     }
-    const { staticLines, output } = renderToOutput(container.node, core.width);
-    lastFrameRows = output.length > 0 ? output.split("\n").length : 0;
+    const { staticLines, live } = renderToOutput(container.node, core.width);
+    lastFrameRows = live.rows;
     if (staticLines.length > staticCount) {
       const fresh = staticLines.slice(staticCount);
       core.append(fresh.join("\n") + "\n");
       staticCount = staticLines.length;
     }
-    core.setLive(output);
+    core.setLiveCells(live.text, live.glyphOffsets, live.rowLengths, live.styleTable, live.styleIndex);
     if (debug) {
       // Debug mode: write the full plain frame each render (no ANSI diffing),
       // which is convenient for snapshotting/inspection. We still advance the
       // core's state via flush so transcript/scroll bookkeeping stays correct.
       core.flush();
-      stdout.write(output + "\n");
+      stdout.write(liveCellsToString(live) + "\n");
       return;
     }
     const buf = core.flush();

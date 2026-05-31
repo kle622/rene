@@ -31,6 +31,13 @@ interface NativeRene {
   readonly height: number;
   append(content: string): void;
   setLive(content: string): void;
+  setLiveCells(
+    text: Buffer,
+    glyphOffsets: Uint32Array,
+    rowLengths: Uint16Array,
+    styleTable: string[],
+    styleIndex: Uint16Array,
+  ): void;
   resize(width: number, height: number): void;
   flush(): Buffer;
   screen(): ScreenCell[][];
@@ -71,6 +78,19 @@ export class RenderCore {
   /** Replace the pinned live region (re-rendered each frame). */
   setLive(content: string): void {
     this.native.setLive(content);
+  }
+
+  /** Replace the pinned live region with prebuilt, pre-segmented cells (the
+   *  structured path — see {@link LiveCells} in `layout.ts`). The core skips the
+   *  grapheme segmentation and SGR re-parse that {@link setLive} incurs. */
+  setLiveCells(
+    text: Buffer,
+    glyphOffsets: Uint32Array,
+    rowLengths: Uint16Array,
+    styleTable: string[],
+    styleIndex: Uint16Array,
+  ): void {
+    this.native.setLiveCells(text, glyphOffsets, rowLengths, styleTable, styleIndex);
   }
 
   /** Resize the viewport. */

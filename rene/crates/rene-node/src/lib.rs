@@ -6,7 +6,7 @@
 
 #![deny(clippy::all)]
 
-use napi::bindgen_prelude::Buffer;
+use napi::bindgen_prelude::{Buffer, Uint16Array, Uint32Array};
 use napi_derive::napi;
 
 /// Capability flags passed from JS at construction time.
@@ -73,6 +73,34 @@ impl Rene {
     #[napi]
     pub fn set_live(&mut self, content: String) {
         self.inner.set_live(&content);
+    }
+
+    /// Replace the pinned live region with prebuilt, pre-segmented cells.
+    ///
+    /// The structured path: the JS layer sends the live frame as flat typed
+    /// arrays plus a UTF-8 glyph buffer (see [`rene::Renderer::set_live_cells`]),
+    /// so the core skips the grapheme segmentation and SGR re-parse the string
+    /// path would do. `style_table` is the distinct cell styles as the SGR open
+    /// sequences the JS layer would otherwise have inlined; they are parsed once
+    /// here, then indexed per glyph by `style_index`.
+    #[napi]
+    pub fn set_live_cells(
+        &mut self,
+        text: Buffer,
+        glyph_offsets: Uint32Array,
+        row_lengths: Uint16Array,
+        style_table: Vec<String>,
+        style_index: Uint16Array,
+    ) {
+        let styles: Vec<rene::style::Style> =
+            style_table.iter().map(|s| rene::sgr::parse_sequence(s)).collect();
+        self.inner.set_live_cells(
+            text.as_ref(),
+            glyph_offsets.as_ref(),
+            row_lengths.as_ref(),
+            &styles,
+            style_index.as_ref(),
+        );
     }
 
     /// Resize the viewport.

@@ -30,7 +30,7 @@ pub mod style;
 
 use std::collections::VecDeque;
 
-use glyph::GlyphPool;
+use glyph::{Glyph, GlyphPool};
 use grid::{Cell, Grid, Rows, ScreenCell};
 use style::Style;
 
@@ -72,6 +72,15 @@ pub struct Renderer {
     // --- live region ---
     /// Current live-region content, re-rendered every frame.
     live: String,
+    /// Prebuilt live-region rows from the structured cell path
+    /// ([`Renderer::set_live_cells`]), with multi-scalar clusters interned into
+    /// `self.pool`. When present this supersedes `live`: the dynamic frame copies
+    /// these rows directly instead of re-laying-out and re-parsing a styled
+    /// string (the JS layer already segmented + styled them). `None` until the
+    /// first structured frame, and reset to `None` by a string [`set_live`].
+    ///
+    /// [`set_live`]: Renderer::set_live
+    live_rows: Option<Rows>,
 
     // --- flush bookkeeping ---
     /// Persistent glyph pool. Interning is stable across frames so dynamic-block
@@ -104,6 +113,7 @@ impl Renderer {
             pending_lines: Vec::new(),
             committed: VecDeque::new(),
             live: String::new(),
+            live_rows: None,
             pool: GlyphPool::new(),
             perm_buf: Rows::new(),
             dyn_front: Rows::new(),
@@ -152,10 +162,57 @@ impl Renderer {
         }
     }
 
-    /// Replace the live region with new content.
+    /// Replace the live region with new content (string path). Clears any
+    /// structured live rows so the string supersedes them.
     pub fn set_live(&mut self, content: &str) {
         self.live.clear();
         self.live.push_str(content);
+        self.live_rows = None;
+    }
+
+    /// Replace the live region with prebuilt, pre-segmented cells (structured
+    /// path). The JS layer sends, for the whole live frame:
+    /// - `text`: UTF-8 bytes of every glyph cluster concatenated (lead glyphs and
+    ///   interior-gap spaces; wide-glyph continuations contribute no bytes);
+    /// - `glyph_offsets`: `glyph_count + 1` byte offsets into `text` (glyph `i`
+    ///   spans `[offsets[i], offsets[i + 1])`);
+    /// - `row_lengths`: glyphs per physical row (its length is the row count);
+    /// - `styles`: the distinct cell styles, already parsed from SGR;
+    /// - `style_index`: per-glyph index into `styles`.
+    ///
+    /// Each cluster's display width is measured here (exactly as the string path
+    /// measures it), so wide glyphs expand to a lead + continuation cell and the
+    /// emitted bytes stay identical to the string path — only grapheme
+    /// segmentation and SGR parsing are skipped. Multi-scalar clusters intern
+    /// into `self.pool`, so ids stay stable across frames for the dynamic diff.
+    pub fn set_live_cells(
+        &mut self,
+        text: &[u8],
+        glyph_offsets: &[u32],
+        row_lengths: &[u16],
+        styles: &[Style],
+        style_index: &[u16],
+    ) {
+        let mut rows = self.live_rows.take().unwrap_or_default();
+        rows.clear();
+        let mut gi = 0usize;
+        for &rlen in row_lengths {
+            rows.begin_row();
+            for _ in 0..rlen {
+                let start = glyph_offsets.get(gi).copied().unwrap_or(0) as usize;
+                let end = glyph_offsets.get(gi + 1).copied().unwrap_or(start as u32) as usize;
+                let cluster = text.get(start..end).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("");
+                let style = style_index
+                    .get(gi)
+                    .and_then(|&si| styles.get(si as usize))
+                    .copied()
+                    .unwrap_or_default();
+                layout::push_cluster_into(&mut rows, cluster, style, &mut self.pool);
+                gi += 1;
+            }
+        }
+        self.live_rows = Some(rows);
+        self.live.clear();
     }
 
     /// Resize the viewport. The next flush fully redraws to the new geometry.
@@ -185,7 +242,9 @@ impl Renderer {
         let mut perm = Rows::new();
         self.render_lines_into(&mut perm, self.pending_lines.iter(), &mut pool);
         let mut dynamic = Rows::new();
-        self.render_dynamic_into(&mut dynamic, &mut pool);
+        // Frame-local pool: re-intern prebuilt live clusters from the persistent
+        // pool (which `screen()` does not take) so they resolve here.
+        self.render_dynamic_into(&mut dynamic, &mut pool, Some(&self.pool));
 
         let total = committed.len() + perm.len() + dynamic.len();
         let combined = committed.iter().chain(perm.iter()).chain(dynamic.iter());
@@ -215,7 +274,9 @@ impl Renderer {
         body.clear();
 
         self.render_lines_into(&mut perm, self.pending_lines.iter(), &mut pool);
-        self.render_dynamic_into(&mut back, &mut pool);
+        // `pool` is the taken persistent pool, which already holds the prebuilt
+        // live clusters' ids, so they copy verbatim (no re-intern needed).
+        self.render_dynamic_into(&mut back, &mut pool, None);
 
         if self.pending_resize {
             let mut committed = Rows::new();
@@ -393,11 +454,19 @@ impl Renderer {
     /// terminal shows (and the line scrolls up to make room for it at the
     /// bottom). Omitting this row desynchronizes `screen()` from the terminal at
     /// the scroll boundary.
-    fn render_dynamic_into(&self, rows: &mut Rows, pool: &mut GlyphPool) {
+    ///
+    /// `reintern_from` controls how prebuilt live clusters (from the structured
+    /// path) are copied: `None` means the target `pool` already holds their ids
+    /// (the flush path, where `pool` *is* the persistent pool), so cells copy
+    /// verbatim; `Some(src)` re-interns each cluster's text from `src` into
+    /// `pool` (the `screen()` path, whose frame-local pool lacks those ids).
+    fn render_dynamic_into(&self, rows: &mut Rows, pool: &mut GlyphPool, reintern_from: Option<&GlyphPool>) {
         if !self.open_line.is_empty() {
             layout::layout_line_into(rows, &self.open_line, self.width, Style::new(), pool);
         }
-        if !self.live.is_empty() {
+        if let Some(live) = &self.live_rows {
+            copy_live_rows(live, rows, pool, reintern_from);
+        } else if !self.live.is_empty() {
             layout::layout_text_into(rows, &self.live, self.width, Style::new(), pool);
         }
         if rows.is_empty() {
@@ -422,6 +491,26 @@ impl Renderer {
     fn trim_history(&mut self) {
         while self.committed.len() > self.height {
             self.committed.pop_front();
+        }
+    }
+}
+
+/// Copy prebuilt live rows into `dst`, optionally re-interning their clusters.
+///
+/// `Char`/`Blank`/`Continuation` glyphs copy verbatim. `Cluster` glyphs copy
+/// verbatim when `reintern_from` is `None` (the destination pool already holds
+/// the id), or are resolved from `src` and re-interned into `pool` when
+/// `Some(src)` — so a frame-local pool can render clusters that were interned
+/// into the renderer's persistent pool at `set_live_cells` time.
+fn copy_live_rows(live: &Rows, dst: &mut Rows, pool: &mut GlyphPool, reintern_from: Option<&GlyphPool>) {
+    for i in 0..live.len() {
+        dst.begin_row();
+        for &cell in live.row(i) {
+            let glyph = match (cell.glyph, reintern_from) {
+                (Glyph::Cluster(id), Some(src)) => Glyph::Cluster(pool.intern(src.resolve(id))),
+                (g, _) => g,
+            };
+            dst.push_cell(Cell { glyph, ..cell });
         }
     }
 }

@@ -7,13 +7,13 @@
  * Yoga (see `layout.ts`).
  */
 import type { DOMElement, DOMNode } from "./dom.js";
-import { layoutContainerDynamic, layoutNodesToLines } from "./layout.js";
+import { layoutContainerDynamicCells, layoutNodesToLines, type LiveCells } from "./layout.js";
 
 export type Rendered = {
   /** Lines produced by `<Static>` content this render (written once). */
   staticLines: string[];
-  /** The dynamic frame, as a single string with `\n` between rows. */
-  output: string;
+  /** The dynamic frame, encoded as structured cells for the core's `setLiveCells`. */
+  live: LiveCells;
 };
 
 /** Collect `<Static>` element nodes anywhere in the tree, in document order.
@@ -43,6 +43,6 @@ export function renderToOutput(root: DOMElement, width: number): Rendered {
     staticLines.push(...layoutNodesToLines([sn], width));
   }
 
-  const output = layoutContainerDynamic(root, width).join("\n");
-  return { staticLines, output };
+  const live = layoutContainerDynamicCells(root, width);
+  return { staticLines, live };
 }

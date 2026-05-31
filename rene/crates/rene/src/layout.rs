@@ -178,6 +178,34 @@ fn lay_run_into(
     }
 }
 
+/// Push a single, already-segmented grapheme cluster (in `style`) onto the
+/// current row of `rows`, mirroring `lay_run_into`'s per-cluster handling:
+/// measure its display width, intern multi-scalar clusters, emit a continuation
+/// cell for wide glyphs, and fold a zero-width cluster onto the preceding cell.
+///
+/// This is the structured live-cell entry point: the JS layer has already split
+/// text into clusters and styled them, so this path skips grapheme segmentation
+/// and SGR parsing entirely (the expensive parts of the string path) while
+/// producing byte-identical cells (width is still measured here, exactly as the
+/// string path measures it). Wrapping is the caller's concern (the JS layer
+/// already wrapped to the viewport when it built the grid).
+pub fn push_cluster_into(rows: &mut Rows, cluster: &str, style: Style, pool: &mut GlyphPool) {
+    let w = cluster_width(cluster);
+    if w == 0 {
+        fold_zero_width(rows.current_row_mut(), cluster, pool);
+        return;
+    }
+    let glyph = glyph_for(cluster, pool);
+    rows.push_cell(Cell { glyph, style, width: w });
+    if w == 2 {
+        rows.push_cell(Cell {
+            glyph: Glyph::Continuation,
+            style,
+            width: 0,
+        });
+    }
+}
+
 /// Lay multi-line text into rows, splitting on `\n` into logical lines first.
 ///
 /// A trailing newline produces a trailing empty logical line, matching how a
