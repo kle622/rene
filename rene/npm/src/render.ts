@@ -13,6 +13,7 @@ import { RenderCore } from "./core.js";
 import { createNode } from "./dom.js";
 import { reconciler, type Container } from "./reconciler.js";
 import { renderToOutput } from "./output.js";
+import { createContainerYoga, freeYogaNode } from "./layout.js";
 import { setColorDepth } from "./ansi.js";
 
 export type RenderOptions = {
@@ -53,6 +54,10 @@ export function render(tree: ReactNode, options: RenderOptions = {}): Instance {
     node: createNode("ink-root"),
     onRender: () => performRender(),
   };
+  // The container's persistent Yoga root (a column flex root). Children's
+  // persistent Yoga nodes are inserted/removed by the reconciler; this root
+  // is laid out once per commit and freed on unmount.
+  container.node.yogaNode = createContainerYoga();
 
   let staticCount = 0;
   let lastFrameRows = 0;
@@ -206,6 +211,12 @@ export function render(tree: ReactNode, options: RenderOptions = {}): Instance {
         reconciler.updateContainer(null, root, null, () => {});
       } catch {
         /* tree may be in an error state; ignore unmount errors */
+      }
+      // Children's Yoga nodes were freed as the reconciler removed them above;
+      // free the persistent container root last (no double-free of children).
+      if (container.node.yogaNode) {
+        freeYogaNode(container.node.yogaNode);
+        container.node.yogaNode = undefined;
       }
       if (typeof stdout.off === "function") {
         stdout.off("resize", onResize);

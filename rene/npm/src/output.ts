@@ -7,7 +7,7 @@
  * Yoga (see `layout.ts`).
  */
 import type { DOMElement, DOMNode } from "./dom.js";
-import { layoutNodesToLines } from "./layout.js";
+import { layoutContainerDynamic, layoutNodesToLines } from "./layout.js";
 
 export type Rendered = {
   /** Lines produced by `<Static>` content this render (written once). */
@@ -43,9 +43,6 @@ export function renderToOutput(root: DOMElement, width: number): Rendered {
     staticLines.push(...layoutNodesToLines([sn], width));
   }
 
-  const dynamicChildren = root.childNodes.filter(
-    (c): c is DOMElement => c.nodeName !== "#text" && !c.staticNode,
-  );
-  const output = layoutNodesToLines(dynamicChildren, width).join("\n");
+  const output = layoutContainerDynamic(root, width).join("\n");
   return { staticLines, output };
 }

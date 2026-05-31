@@ -34,7 +34,8 @@ export type DOMElement = {
   staticNode?: DOMElement;
   /** `<Transform>`'s per-line text transform. */
   internal_transform?: (children: string, index: number) => string;
-  /** Yoga node attached during layout (added in the Box/layout step). */
+  /** Persistent Yoga node: created with the element in the reconciler
+   *  (`createInstance`), reused across frames, freed on removal/unmount. */
   yogaNode?: unknown;
   onComputeLayout?: () => void;
   onRender?: () => void;

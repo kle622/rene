@@ -21,13 +21,16 @@ type YogaNode = any;
 
 const SEGMENTER = new Intl.Segmenter("en", { granularity: "grapheme" });
 
-// NOTE on Yoga node reuse: pooling reset nodes across layouts was attempted to
-// avoid per-render wasm create/free churn, but yoga-wasm corrupts its measure-
-// function callback table when a node carrying a measure func is reset and
-// reused (calculateLayout then faults with "null function or function signature
-// mismatch"). freeRecursive() per layout is the stable approach; layout runs
-// per React commit (not per streaming frame, which is the byte-hot path the
-// core already pools), so the churn is not on the critical path.
+// Yoga nodes are owned by the reconciler and PERSIST across frames (created in
+// createInstance, freed in removeChild/unmount) — like Ink. The per-frame
+// layout only re-applies changed styles (in commitUpdate) and runs
+// calculateLayout once, instead of rebuilding the whole tree every frame.
+// `applyStyle` is therefore idempotent: it sets every property to its value or
+// its Yoga default, so reusing a node never leaves stale (sticky) state.
+//
+// (We never call `reset()` on a reused node: yoga-wasm corrupts its measure-
+// function callback table on reset+reuse. The measure func is set ONCE on
+// text-node creation and the node persists, which avoids that bug.)
 
 type BorderChars = {
   topLeft: string;
@@ -83,169 +86,151 @@ function justifyValue(value: string): number {
   }
 }
 
-function applyDimension(set: (v: number) => void, setPercent: (v: number) => void, value: number | string | undefined): void {
-  if (typeof value === "number") {
-    set(value);
-  } else if (typeof value === "string" && value.endsWith("%")) {
-    setPercent(Number.parseFloat(value));
-  }
-}
-
-function applyEdges(
-  setEdge: (edge: number, value: number) => void,
-  all: number | undefined,
-  x: number | undefined,
-  y: number | undefined,
-  top: number | undefined,
-  bottom: number | undefined,
-  left: number | undefined,
-  right: number | undefined,
-): void {
-  if (all !== undefined) setEdge(Yoga.EDGE_ALL, all);
-  if (x !== undefined) setEdge(Yoga.EDGE_HORIZONTAL, x);
-  if (y !== undefined) setEdge(Yoga.EDGE_VERTICAL, y);
-  if (top !== undefined) setEdge(Yoga.EDGE_TOP, top);
-  if (bottom !== undefined) setEdge(Yoga.EDGE_BOTTOM, bottom);
-  if (left !== undefined) setEdge(Yoga.EDGE_LEFT, left);
-  if (right !== undefined) setEdge(Yoga.EDGE_RIGHT, right);
-}
-
-function applyStyle(yn: YogaNode, style: Styles): void {
-  switch (style.flexDirection) {
+function flexDirectionValue(v: Styles["flexDirection"]): number {
+  switch (v) {
     case "row":
-      yn.setFlexDirection(Yoga.FLEX_DIRECTION_ROW);
-      break;
+      return Yoga.FLEX_DIRECTION_ROW;
     case "row-reverse":
-      yn.setFlexDirection(Yoga.FLEX_DIRECTION_ROW_REVERSE);
-      break;
+      return Yoga.FLEX_DIRECTION_ROW_REVERSE;
     case "column-reverse":
-      yn.setFlexDirection(Yoga.FLEX_DIRECTION_COLUMN_REVERSE);
-      break;
-    case "column":
-      yn.setFlexDirection(Yoga.FLEX_DIRECTION_COLUMN);
-      break;
+      return Yoga.FLEX_DIRECTION_COLUMN_REVERSE;
     default:
-      break;
+      return Yoga.FLEX_DIRECTION_COLUMN;
   }
-  if (style.flexGrow !== undefined) yn.setFlexGrow(style.flexGrow);
-  if (style.flexShrink !== undefined) yn.setFlexShrink(style.flexShrink);
+}
+
+function flexWrapValue(v: Styles["flexWrap"]): number {
+  switch (v) {
+    case "wrap":
+      return Yoga.WRAP_WRAP;
+    case "wrap-reverse":
+      return Yoga.WRAP_WRAP_REVERSE;
+    default:
+      return Yoga.WRAP_NO_WRAP;
+  }
+}
+
+/** Set a dimension (width/height) to a fixed/percent value, or `auto` when unset. */
+function applyDimension(
+  set: (v: number) => void,
+  setPercent: (v: number) => void,
+  setAuto: () => void,
+  value: number | string | undefined,
+): void {
+  if (typeof value === "number") set(value);
+  else if (typeof value === "string" && value.endsWith("%")) setPercent(Number.parseFloat(value));
+  else setAuto();
+}
+
+/** Set a min dimension to a value, or clear it (NaN = undefined) when unset. */
+function applyMin(
+  set: (v: number) => void,
+  setPercent: (v: number) => void,
+  value: number | string | undefined,
+): void {
+  if (typeof value === "number") set(value);
+  else if (typeof value === "string" && value.endsWith("%")) setPercent(Number.parseFloat(value));
+  else set(Number.NaN);
+}
+
+/** Resolve a per-edge value from specific > axis > all, defaulting to 0. */
+function edgeValue(specific: number | undefined, axis: number | undefined, all: number | undefined): number {
+  return specific ?? axis ?? all ?? 0;
+}
+
+/**
+ * Apply a style to a Yoga node **idempotently**: every property is set to its
+ * value or its Yoga default, so the same persistent node can be reused across
+ * renders without leaving stale (sticky) state. Used on both create and update.
+ */
+export function applyStyle(yn: YogaNode, style: Styles): void {
+  yn.setFlexDirection(flexDirectionValue(style.flexDirection));
+  yn.setFlexGrow(style.flexGrow ?? 0);
+  yn.setFlexShrink(style.flexShrink ?? 0);
   if (typeof style.flexBasis === "number") yn.setFlexBasis(style.flexBasis);
-  if (style.flexWrap === "wrap") yn.setFlexWrap(Yoga.WRAP_WRAP);
-  if (style.flexWrap === "wrap-reverse") yn.setFlexWrap(Yoga.WRAP_WRAP_REVERSE);
-  if (style.alignItems) yn.setAlignItems(alignValue(style.alignItems));
-  if (style.alignSelf) yn.setAlignSelf(alignValue(style.alignSelf));
-  if (style.justifyContent) yn.setJustifyContent(justifyValue(style.justifyContent));
+  else yn.setFlexBasisAuto();
+  yn.setFlexWrap(flexWrapValue(style.flexWrap));
+  yn.setAlignItems(style.alignItems ? alignValue(style.alignItems) : Yoga.ALIGN_STRETCH);
+  yn.setAlignSelf(style.alignSelf ? alignValue(style.alignSelf) : Yoga.ALIGN_AUTO);
+  yn.setJustifyContent(style.justifyContent ? justifyValue(style.justifyContent) : Yoga.JUSTIFY_FLEX_START);
 
-  applyDimension(
-    (v) => yn.setWidth(v),
-    (v) => yn.setWidthPercent(v),
-    style.width,
-  );
-  applyDimension(
-    (v) => yn.setHeight(v),
-    (v) => yn.setHeightPercent(v),
-    style.height,
-  );
-  applyDimension(
-    (v) => yn.setMinWidth(v),
-    (v) => yn.setMinWidthPercent(v),
-    style.minWidth,
-  );
-  applyDimension(
-    (v) => yn.setMinHeight(v),
-    (v) => yn.setMinHeightPercent(v),
-    style.minHeight,
-  );
+  applyDimension((v) => yn.setWidth(v), (v) => yn.setWidthPercent(v), () => yn.setWidthAuto(), style.width);
+  applyDimension((v) => yn.setHeight(v), (v) => yn.setHeightPercent(v), () => yn.setHeightAuto(), style.height);
+  applyMin((v) => yn.setMinWidth(v), (v) => yn.setMinWidthPercent(v), style.minWidth);
+  applyMin((v) => yn.setMinHeight(v), (v) => yn.setMinHeightPercent(v), style.minHeight);
 
-  applyEdges(
-    (e, v) => yn.setPadding(e, v),
-    style.padding,
-    style.paddingX,
-    style.paddingY,
-    style.paddingTop,
-    style.paddingBottom,
-    style.paddingLeft,
-    style.paddingRight,
-  );
-  applyEdges(
-    (e, v) => yn.setMargin(e, v),
-    style.margin,
-    style.marginX,
-    style.marginY,
-    style.marginTop,
-    style.marginBottom,
-    style.marginLeft,
-    style.marginRight,
-  );
+  // Resolve and set all four edges explicitly so reuse never leaves a stale one.
+  yn.setPadding(Yoga.EDGE_TOP, edgeValue(style.paddingTop, style.paddingY, style.padding));
+  yn.setPadding(Yoga.EDGE_BOTTOM, edgeValue(style.paddingBottom, style.paddingY, style.padding));
+  yn.setPadding(Yoga.EDGE_LEFT, edgeValue(style.paddingLeft, style.paddingX, style.padding));
+  yn.setPadding(Yoga.EDGE_RIGHT, edgeValue(style.paddingRight, style.paddingX, style.padding));
+  yn.setMargin(Yoga.EDGE_TOP, edgeValue(style.marginTop, style.marginY, style.margin));
+  yn.setMargin(Yoga.EDGE_BOTTOM, edgeValue(style.marginBottom, style.marginY, style.margin));
+  yn.setMargin(Yoga.EDGE_LEFT, edgeValue(style.marginLeft, style.marginX, style.margin));
+  yn.setMargin(Yoga.EDGE_RIGHT, edgeValue(style.marginRight, style.marginX, style.margin));
 
-  if (style.gap !== undefined) yn.setGap(Yoga.GUTTER_ALL, style.gap);
-  if (style.rowGap !== undefined) yn.setGap(Yoga.GUTTER_ROW, style.rowGap);
-  if (style.columnGap !== undefined) yn.setGap(Yoga.GUTTER_COLUMN, style.columnGap);
-  if (style.display === "none") yn.setDisplay(Yoga.DISPLAY_NONE);
-  if (style.position === "absolute") yn.setPositionType(Yoga.POSITION_TYPE_ABSOLUTE);
+  yn.setGap(Yoga.GUTTER_ROW, style.rowGap ?? style.gap ?? 0);
+  yn.setGap(Yoga.GUTTER_COLUMN, style.columnGap ?? style.gap ?? 0);
+
+  yn.setDisplay(style.display === "none" ? Yoga.DISPLAY_NONE : Yoga.DISPLAY_FLEX);
+  yn.setPositionType(style.position === "absolute" ? Yoga.POSITION_TYPE_ABSOLUTE : Yoga.POSITION_TYPE_RELATIVE);
 
   // Borders reserve one cell on each present edge so content is inset.
-  if (style.borderStyle) {
-    yn.setBorder(Yoga.EDGE_TOP, style.borderTop === false ? 0 : 1);
-    yn.setBorder(Yoga.EDGE_BOTTOM, style.borderBottom === false ? 0 : 1);
-    yn.setBorder(Yoga.EDGE_LEFT, style.borderLeft === false ? 0 : 1);
-    yn.setBorder(Yoga.EDGE_RIGHT, style.borderRight === false ? 0 : 1);
-  }
+  const hasBorder = Boolean(style.borderStyle);
+  yn.setBorder(Yoga.EDGE_TOP, hasBorder && style.borderTop !== false ? 1 : 0);
+  yn.setBorder(Yoga.EDGE_BOTTOM, hasBorder && style.borderBottom !== false ? 1 : 0);
+  yn.setBorder(Yoga.EDGE_LEFT, hasBorder && style.borderLeft !== false ? 1 : 0);
+  yn.setBorder(Yoga.EDGE_RIGHT, hasBorder && style.borderRight !== false ? 1 : 0);
 }
 
-function isTextElement(node: DOMNode): boolean {
+export function isTextElement(node: DOMNode): boolean {
   return node.nodeName === "ink-text" || node.nodeName === "ink-virtual-text";
 }
 
-/** Build a Yoga node for a DOM element (recursively), attaching it to the node. */
-function buildNode(node: DOMElement): YogaNode {
+/** A new, unattached Yoga node for a DOM element. */
+export function createYogaNode(): YogaNode {
+  return Yoga.Node.create();
+}
+
+/** The persistent Yoga root for a render container (a column flex root). */
+export function createContainerYoga(): YogaNode {
   const yn = Yoga.Node.create();
-  applyStyle(yn, node.style);
-  node.yogaNode = yn;
-
-  if (isTextElement(node)) {
-    const wrapMode = node.style.wrap;
-    yn.setMeasureFunc((width: number, widthMode: number) => {
-      const text = squashText(node);
-      if (wrapMode && wrapMode !== "wrap") {
-        const w = widestLine(text);
-        const measured =
-          widthMode === Yoga.MEASURE_MODE_EXACTLY
-            ? width
-            : widthMode === Yoga.MEASURE_MODE_AT_MOST
-              ? Math.min(w, width)
-              : w;
-        return { width: measured, height: text.split("\n").length };
-      }
-      if (widthMode === Yoga.MEASURE_MODE_UNDEFINED || !Number.isFinite(width)) {
-        return { width: widestLine(text), height: text.split("\n").length };
-      }
-      const lines = wrapText(text, Math.max(1, Math.floor(width)));
-      const measuredWidth = lines.reduce((m, l) => Math.max(m, stringWidth(l)), 0);
-      return {
-        width: widthMode === Yoga.MEASURE_MODE_EXACTLY ? width : measuredWidth,
-        height: lines.length,
-      };
-    });
-    return yn;
-  }
-
-  let index = 0;
-  for (const child of node.childNodes) {
-    if (child.nodeName === "#text") {
-      continue; // loose text under a box is ignored (must be wrapped in <Text>)
-    }
-    if (child.style.display === "none") {
-      continue;
-    }
-    if (child.staticNode) {
-      continue; // <Static> is laid out separately (-> transcript), not in flow
-    }
-    const childYoga = buildNode(child);
-    yn.insertChild(childYoga, index);
-    index += 1;
-  }
+  yn.setFlexDirection(Yoga.FLEX_DIRECTION_COLUMN);
   return yn;
+}
+
+/** Free a Yoga node and its whole subtree. */
+export function freeYogaNode(yn: YogaNode): void {
+  yn.freeRecursive();
+}
+
+/** Set the text-measure function on a node, **once**, on text-node creation.
+ *  The closure reads `squashText(node)` and `node.style.wrap` lazily, so style
+ *  or text updates need no re-set (resetting the measure func corrupts wasm). */
+export function setTextMeasureFunc(yn: YogaNode, node: DOMElement): void {
+  yn.setMeasureFunc((width: number, widthMode: number) => {
+    const text = squashText(node);
+    const wrapMode = node.style.wrap;
+    if (wrapMode && wrapMode !== "wrap") {
+      const w = widestLine(text);
+      const measured =
+        widthMode === Yoga.MEASURE_MODE_EXACTLY
+          ? width
+          : widthMode === Yoga.MEASURE_MODE_AT_MOST
+            ? Math.min(w, width)
+            : w;
+      return { width: measured, height: text.split("\n").length };
+    }
+    if (widthMode === Yoga.MEASURE_MODE_UNDEFINED || !Number.isFinite(width)) {
+      return { width: widestLine(text), height: text.split("\n").length };
+    }
+    const lines = wrapText(text, Math.max(1, Math.floor(width)));
+    const measuredWidth = lines.reduce((m, l) => Math.max(m, stringWidth(l)), 0);
+    return {
+      width: widthMode === Yoga.MEASURE_MODE_EXACTLY ? width : measuredWidth,
+      height: lines.length,
+    };
+  });
 }
 
 /** Merge a child `<Text>` style over its parent's: colors override when set,
@@ -455,10 +440,10 @@ function paint(node: DOMElement, offsetX: number, offsetY: number, grid: Grid, c
     if (child.nodeName === "#text" || child.style.display === "none") {
       continue;
     }
-    // Skip static subtrees: buildNode excludes them from the Yoga tree, but a
-    // separate static layout pass may have left a cached-layout stub on their
-    // yogaNode — without this guard, paint would draw the static content into
-    // the dynamic grid.
+    // Skip static subtrees: they are orphan Yoga roots (never inserted into the
+    // dynamic tree) and laid out separately by `layoutNodesToLines`. Their
+    // persistent node still carries computed layout from that pass, so without
+    // this guard paint would draw the static content into the dynamic grid too.
     if (child.staticNode) {
       continue;
     }
@@ -509,20 +494,48 @@ function gridToLines(grid: Grid, height: number): string[] {
 }
 
 /**
- * Lay out a list of sibling DOM elements as a column of the given width and
- * return the painted terminal rows. Yoga nodes are freed after painting.
+ * Lay out the container's **dynamic** tree (the persistent Yoga nodes the
+ * reconciler maintains) and paint it to terminal rows. Runs ONE calculateLayout
+ * per frame — no tree build/free. `<Static>` subtrees are orphan Yoga roots
+ * (not children of the container), so they are excluded here and laid out by
+ * `layoutNodesToLines` separately.
+ */
+export function layoutContainerDynamic(root: DOMElement, width: number): string[] {
+  const yn = root.yogaNode as YogaNode;
+  if (!yn) return [""];
+  yn.setWidth(width);
+  yn.calculateLayout(width, undefined, Yoga.DIRECTION_LTR);
+
+  const grid: Grid = [];
+  for (const child of root.childNodes) {
+    if (child.nodeName === "#text" || child.staticNode || !child.yogaNode) continue;
+    if (child.style.display === "none") continue;
+    paint(child, 0, 0, grid, undefined);
+  }
+  const height = Math.max(Math.round(yn.getComputedHeight()), grid.length);
+  return gridToLines(grid, height);
+}
+
+/**
+ * Lay out a list of sibling DOM elements (their persistent Yoga subtrees) as a
+ * column of the given width and return the painted rows. Used for each
+ * `<Static>` block: the static node is an orphan Yoga root, temporarily
+ * inserted into a throwaway column root, computed, painted, then detached (its
+ * subtree is kept — only the throwaway root is freed).
  */
 export function layoutNodesToLines(children: DOMElement[], width: number): string[] {
   const root = Yoga.Node.create();
   root.setFlexDirection(Yoga.FLEX_DIRECTION_COLUMN);
   root.setWidth(width);
 
+  const inserted: DOMElement[] = [];
   let index = 0;
   for (const child of children) {
-    if (child.style.display === "none") continue;
-    const yn = buildNode(child);
-    root.insertChild(yn, index);
+    if (child.style.display === "none" || !child.yogaNode) continue;
+    detachYoga(child.yogaNode as YogaNode);
+    root.insertChild(child.yogaNode as YogaNode, index);
     index += 1;
+    inserted.push(child);
   }
 
   root.calculateLayout(width, undefined, Yoga.DIRECTION_LTR);
@@ -533,43 +546,71 @@ export function layoutNodesToLines(children: DOMElement[], width: number): strin
     paint(child, 0, 0, grid, undefined);
   }
   const height = Math.max(Math.round(root.getComputedHeight()), grid.length);
-
   const lines = gridToLines(grid, height);
 
-  // Cache each node's computed box onto a lightweight stub so measureElement()
-  // returns real dimensions, then return the Yoga nodes to the pool (reset and
-  // reused next layout) instead of freeing them.
-  cacheLayout(children);
-  root.freeRecursive();
-
+  for (const child of inserted) root.removeChild(child.yogaNode as YogaNode); // detach, keep subtree
+  root.freeRecursive(); // frees only the now-childless throwaway root
   return lines;
 }
 
-/** A frozen snapshot of a node's computed layout, exposed via measureElement. */
-export type ComputedLayout = {
-  getComputedWidth: () => number;
-  getComputedHeight: () => number;
-  getComputedLeft: () => number;
-  getComputedTop: () => number;
-};
+/** Detach a Yoga node from its current owner, if any (for moves / reuse). */
+function detachYoga(yn: YogaNode): void {
+  const owner = typeof yn.getParent === "function" ? yn.getParent() : null;
+  if (owner) owner.removeChild(yn);
+}
 
-function cacheLayout(nodes: DOMNode[]): void {
-  for (const node of nodes) {
-    if (node.nodeName === "#text") continue;
-    const yn = node.yogaNode as YogaNode;
-    if (yn && typeof yn.getComputedWidth === "function") {
-      const width = yn.getComputedWidth();
-      const heightValue = yn.getComputedHeight();
-      const left = yn.getComputedLeft();
-      const top = yn.getComputedTop();
-      const stub: ComputedLayout = {
-        getComputedWidth: () => width,
-        getComputedHeight: () => heightValue,
-        getComputedLeft: () => left,
-        getComputedTop: () => top,
-      };
-      node.yogaNode = stub;
-    }
-    cacheLayout(node.childNodes);
+/** The Yoga child index for `child` under `parent` = count of prior Yoga-eligible
+ *  siblings (element nodes that are not `<Static>`; `#text` and static are not
+ *  Yoga children of their parent). */
+function yogaChildIndex(parent: DOMElement, child: DOMNode): number {
+  let idx = 0;
+  for (const c of parent.childNodes) {
+    if (c === child) break;
+    if (c.nodeName !== "#text" && !(c as DOMElement).staticNode) idx += 1;
+  }
+  return idx;
+}
+
+/**
+ * Mirror a DOM append/insert in the Yoga tree (called by the reconciler after
+ * the DOM mutation). Inserts `child`'s persistent Yoga node under `parent`'s,
+ * unless: the child has no Yoga node (`#text`), the child is a `<Static>`
+ * subtree (an orphan root, laid out separately), or the parent is a text
+ * element (text takes no Yoga children — its measure func sizes it).
+ */
+export function yogaInsert(parent: DOMElement, child: DOMNode): void {
+  if (!child.yogaNode) return;
+  if ((child as DOMElement).staticNode) return;
+  if (!parent.yogaNode || isTextElement(parent)) return;
+  detachYoga(child.yogaNode as YogaNode);
+  (parent.yogaNode as YogaNode).insertChild(child.yogaNode as YogaNode, yogaChildIndex(parent, child));
+}
+
+/** Mirror a DOM removal in the Yoga tree and free the removed subtree. */
+export function yogaRemove(child: DOMNode): void {
+  if (!child.yogaNode) return;
+  detachYoga(child.yogaNode);
+  freeYogaNode(child.yogaNode);
+  child.yogaNode = undefined;
+}
+
+/**
+ * Attach persistent Yoga nodes to a hand-built DOM subtree in one shot,
+ * mirroring what the reconciler does incrementally (`createInstance` +
+ * `insertChild`). The reconciler builds trees node-by-node and never needs
+ * this; it exists for code that constructs a host tree directly (e.g. tests),
+ * so `renderToOutput` has the persistent nodes it expects. Free the result with
+ * `freeYogaNode(root.yogaNode)` (frees the whole subtree).
+ */
+export function mountYoga(node: DOMElement): void {
+  if (!node.yogaNode) {
+    node.yogaNode = node.nodeName === "ink-root" ? createContainerYoga() : createYogaNode();
+    if (node.nodeName !== "ink-root") applyStyle(node.yogaNode as YogaNode, node.style);
+    if (isTextElement(node)) setTextMeasureFunc(node.yogaNode as YogaNode, node);
+  }
+  for (const child of node.childNodes) {
+    if (child.nodeName === "#text") continue;
+    mountYoga(child as DOMElement);
+    yogaInsert(node, child as DOMElement);
   }
 }

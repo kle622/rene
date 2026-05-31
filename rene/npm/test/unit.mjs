@@ -11,11 +11,20 @@ import {
   insertBeforeNode,
 } from "../dist/dom.js";
 import { renderToOutput } from "../dist/output.js";
+import { mountYoga } from "../dist/layout.js";
 import { wrapText, widestLine, truncate } from "../dist/text.js";
 import { measureElement } from "../dist/index.js";
 import { styleToOpen, setColorDepth } from "../dist/ansi.js";
 
 const ESC = String.fromCharCode(27);
+
+// These tests build host trees directly (bypassing the reconciler), so they
+// must attach the persistent Yoga nodes the reconciler would normally create
+// before laying the tree out. `mountYoga` mirrors that one-time attachment.
+function render(root, width) {
+  mountYoga(root);
+  return renderToOutput(root, width);
+}
 
 let passed = 0;
 function test(name, fn) {
@@ -63,7 +72,7 @@ test("Text renders its content", () => {
   const textEl = createNode("ink-text");
   appendChildNode(textEl, createTextNode("hello"));
   appendChildNode(root, textEl);
-  const { output } = renderToOutput(root, 40);
+  const { output } = render(root, 40);
   assert.strictEqual(output, "hello");
 });
 
@@ -73,7 +82,7 @@ test("Transform applies to text", () => {
   textEl.internal_transform = (s) => s.toUpperCase();
   appendChildNode(textEl, createTextNode("hi"));
   appendChildNode(root, textEl);
-  const { output } = renderToOutput(root, 40);
+  const { output } = render(root, 40);
   assert.strictEqual(output, "HI");
 });
 
@@ -89,7 +98,7 @@ test("Static content separates from dynamic", () => {
   appendChildNode(dyn, createTextNode("status"));
   appendChildNode(root, dyn);
 
-  const { staticLines, output } = renderToOutput(root, 40);
+  const { staticLines, output } = render(root, 40);
   assert.deepStrictEqual(staticLines, ["log A"]);
   assert.strictEqual(output, "status");
 });
@@ -109,7 +118,7 @@ test("Static is detected anywhere in the tree (not just root)", () => {
   appendChildNode(outer, dyn);
   appendChildNode(root, outer);
 
-  const { staticLines, output } = renderToOutput(root, 20);
+  const { staticLines, output } = render(root, 20);
   assert.deepStrictEqual(staticLines, ["log"]);
   assert.strictEqual(output, "dyn"); // static excluded from dynamic flow
 });
@@ -134,7 +143,7 @@ test("Static content never leaks into the dynamic frame (multi-item)", () => {
   appendChildNode(app, live);
   appendChildNode(root, app);
 
-  const { staticLines, output } = renderToOutput(root, 30);
+  const { staticLines, output } = render(root, 30);
   assert.deepStrictEqual(staticLines, ["log0", "log1", "log2"]);
   assert.strictEqual(output, "LIVE"); // no log lines leak into the dynamic frame
 });
@@ -201,7 +210,7 @@ test("measureElement returns computed box dimensions", () => {
   appendChildNode(txt, createTextNode("hi"));
   appendChildNode(box, txt);
   appendChildNode(root, box);
-  renderToOutput(root, 40);
+  render(root, 40);
   const dims = measureElement(box);
   assert.strictEqual(dims.width, 10);
   assert.strictEqual(dims.height, 3);
@@ -221,7 +230,7 @@ test("position:absolute removes a child from flow", () => {
   appendChildNode(col, abs); // out of flow: should not push "b" down by 5
   appendChildNode(col, b);
   appendChildNode(root, col);
-  const lines = renderToOutput(root, 20).output.split("\n");
+  const lines = render(root, 20).output.split("\n");
   assert.strictEqual(lines[0], "a");
   assert.strictEqual(lines[1], "b");
 });
@@ -237,7 +246,7 @@ test("Box overflow:hidden clips child content to its bounds", () => {
   appendChildNode(inner, txt);
   appendChildNode(outer, inner);
   appendChildNode(root, outer);
-  const { output } = renderToOutput(root, 20);
+  const { output } = render(root, 20);
   assert.strictEqual(output.split("\n")[0], "abcd", `clipped to width 4, got ${JSON.stringify(output.split("\n")[0])}`);
 });
 
@@ -249,7 +258,7 @@ test("Box borderColor styles the border glyphs", () => {
   appendChildNode(txt, createTextNode("x"));
   appendChildNode(box, txt);
   appendChildNode(root, box);
-  const { output } = renderToOutput(root, 20);
+  const { output } = render(root, 20);
   // top border row carries the green SGR
   assert.ok(output.split("\n")[0].includes(`${ESC}[32m`), `border colored, got ${JSON.stringify(output.split("\n")[0])}`);
 });
@@ -268,7 +277,7 @@ test("Spacer pushes siblings apart in a row", () => {
   appendChildNode(row, spacer);
   appendChildNode(row, b);
   appendChildNode(root, row);
-  const { output } = renderToOutput(root, 20);
+  const { output } = render(root, 20);
   assert.strictEqual(output.split("\n")[0], "A        B"); // A at col0, B at col9
 });
 
@@ -280,7 +289,7 @@ test("Box borderStyle draws a border around inset content", () => {
   appendChildNode(txt, createTextNode("hi"));
   appendChildNode(box, txt);
   appendChildNode(root, box);
-  const { output } = renderToOutput(root, 20);
+  const { output } = render(root, 20);
   const lines = output.split("\n");
   assert.strictEqual(lines[0], "┌────┐");
   assert.strictEqual(lines[2], "└────┘");
