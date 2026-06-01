@@ -1,0 +1,38 @@
+{
+  "name": "rene-tui-darwin-x64",
+  "version": "0.1.0",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "main": "rene-tui.darwin-x64.node",
+  "files": [
+    "rene-tui.darwin-x64.node"
+  ],
+  "description": "A drop-in, faster Ink: exact Ink API, backed by a streaming Rust core.",
+  "keywords": [
+    "ink",
+    "terminal",
+    "react",
+    "cli",
+    "tui",
+    "renderer",
+    "ansi",
+    "streaming"
+  ],
+  "author": "Kevin Le",
+  "homepage": "https://github.com/kle622/rene#readme",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kle622/rene.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kle622/rene/issues"
+  }
+}

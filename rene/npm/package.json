@@ -1,11 +1,16 @@
 {
-  "name": "rene",
+  "name": "rene-tui",
   "version": "0.1.0",
   "description": "A drop-in, faster Ink: exact Ink API, backed by a streaming Rust core.",
   "license": "MIT",
+  "author": "Kevin Le",
   "repository": {
     "type": "git",
-    "url": "https://github.com/kle622/rene.git"
+    "url": "git+https://github.com/kle622/rene.git"
+  },
+  "homepage": "https://github.com/kle622/rene#readme",
+  "bugs": {
+    "url": "https://github.com/kle622/rene/issues"
   },
   "keywords": ["ink", "terminal", "react", "cli", "tui", "renderer", "ansi", "streaming"],
   "engines": {
@@ -26,14 +31,19 @@
   },
   "files": [
     "dist",
-    "binding.cjs",
-    "*.node"
+    "binding.cjs"
   ],
   "napi": {
-    "name": "rene",
+    "name": "rene-tui",
     "triples": {
-      "defaults": true,
-      "additional": []
+      "defaults": false,
+      "additional": [
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc"
+      ]
     }
   },
   "scripts": {
@@ -41,10 +51,10 @@
     "build:debug": "napi build --platform --cargo-cwd ../crates/rene-node --js binding.cjs --dts binding.d.ts && npm run build:ts",
     "build:ts": "tsc -p tsconfig.json",
     "test": "node test/smoke.mjs && node test/unit.mjs && node test/integration.mjs",
-    "prepublishOnly": "npm run build"
+    "artifacts": "napi artifacts",
+    "prepublishOnly": "npm run build:ts"
   },
   "dependencies": {
-    "react": ">=18",
     "react-reconciler": "^0.29.2",
     "string-width": "^7.2.0",
     "yoga-layout": "^3.2.1"

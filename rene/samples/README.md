@@ -12,7 +12,7 @@ node dashboard.mjs    # a complex animated dashboard (auto-plays ~7s, then exits
 node tetris.mjs       # a full playable Tetris (interactive in a TTY; autopilots otherwise)
 ```
 
-> These samples run against the **local, unpublished** build, so they import React from Rene's own install (see `_react.mjs`) to guarantee a single React instance. A published app just does `import React from "react"` and `import { render, Box, Text } from "rene"`.
+> These samples run against the **local, unpublished** build, so they import React from Rene's own install (see `_react.mjs`) to guarantee a single React instance. A published app just does `import React from "react"` and `import { render, Box, Text } from "rene-tui"`.
 
 ## `hello.mjs`
 

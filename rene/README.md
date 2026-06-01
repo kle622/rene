@@ -8,7 +8,13 @@ Rene is to Ink as Bun is to Node: a compatible reimplementation that you adopt b
 // before
 import { render, Box, Text, useInput } from "ink";
 // after — nothing else changes
-import { render, Box, Text, useInput } from "rene";
+import { render, Box, Text, useInput } from "rene-tui";
+```
+
+## Install
+
+```sh
+npm install rene-tui react
 ```
 
 ## Why
@@ -35,7 +41,7 @@ Rene exports the exact public surface of Ink v5:
 
 Colors render at the terminal's capability (truecolor → 256 → 16 → mono), matching chalk. Nested `<Text>` styles compose per-span. `<Static>` may appear anywhere in the tree.
 
-The low-level streaming core is available at the `rene/core` subpath for advanced use.
+The low-level streaming core is available at the `rene-tui/core` subpath for advanced use.
 
 ## Architecture
 
