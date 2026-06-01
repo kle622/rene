@@ -43,7 +43,9 @@ jobs:
       # string-width; install harness deps (skip the optional ink/node-pty).
       - name: Install harness deps
         working-directory: rene/harness
-        run: npm ci --omit=optional
+        # Not `npm ci`: the harness lockfile omits the optional node-pty entry,
+        # and we only need string-width for the integration test anyway.
+        run: npm install --omit=optional --no-audit --no-fund
       - run: npm test
 
   # --- Build the native addon for every published platform ---------------------
