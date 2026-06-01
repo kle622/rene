@@ -22,8 +22,6 @@ The project lives in [`rene/`](./rene):
 - [`rene/harness`](./rene/harness) — comparison + benchmark harness (drives Ink and Rene)
 - [`rene/samples`](./rene/samples) — runnable example apps
 
-See **[`rene/README.md`](./rene/README.md)** for the full overview, API surface, benchmarks, and build instructions.
-
 ## License
 
 [MIT](./LICENSE) © Kevin Le
