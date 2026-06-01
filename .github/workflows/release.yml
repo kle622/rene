@@ -1,0 +1,168 @@
+name: Release
+
+# Manually-triggered, end-to-end release: test -> build every platform ->
+# publish to npm (per-platform packages + main) -> tag + GitHub release.
+#
+# Before running: bump the version in rene/npm/package.json and commit it, then
+# dispatch this workflow with the matching tag (e.g. v0.1.0). The workflow fails
+# fast if the tag does not match package.json, so the repo and npm stay in sync.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (must match rene/npm/package.json version, e.g. v0.1.0)"
+        required: true
+        type: string
+      npm_dist_tag:
+        description: "npm dist-tag to publish under"
+        required: false
+        default: "latest"
+        type: string
+      dry_run:
+        description: "Dry run: build + validate but do not publish, tag, or release"
+        required: false
+        default: false
+        type: boolean
+
+defaults:
+  run:
+    working-directory: rene/npm
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # --- Validate the tag matches package.json before doing any work ------------
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        name: Tag matches package.json version
+        run: |
+          tag="${{ inputs.tag }}"
+          version="${tag#v}"
+          pkg="$(npm pkg get version | tr -d '"')"
+          echo "tag=$tag  version=$version  package.json=$pkg"
+          if [ "$version" != "$pkg" ]; then
+            echo "::error::Tag '$tag' does not match rene/npm/package.json version '$pkg'. Bump package.json and commit first."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # --- Lint + tests (Rust core + Ink-layer JS) --------------------------------
+  test:
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: rene/npm/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: cargo test + clippy
+        working-directory: rene
+        run: |
+          cargo test -p rene
+          cargo clippy --workspace -- -D warnings
+      - run: npm ci
+      - run: npm run build
+      - name: Install harness deps
+        working-directory: rene/harness
+        run: npm install --omit=optional --no-audit --no-fund
+      - run: npm test
+
+  # --- Build the native addon for every published platform --------------------
+  build:
+    needs: validate
+    strategy:
+      fail-fast: true
+      matrix:
+        settings:
+          - host: macos-latest
+            target: x86_64-apple-darwin
+          - host: macos-latest
+            target: aarch64-apple-darwin
+          - host: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - host: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.settings.host }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: rene/npm/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.settings.target }}
+      - run: npm ci
+      - name: Build native addon
+        run: >-
+          npx napi build --platform --release
+          --cargo-cwd ../crates/rene-node
+          --js binding.cjs --dts binding.d.ts
+          --target ${{ matrix.settings.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bindings-${{ matrix.settings.target }}
+          path: rene/npm/*.node
+          if-no-files-found: error
+
+  # --- Publish to npm, then tag + create the GitHub release -------------------
+  publish:
+    needs: [validate, test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the git tag + GitHub release
+      id-token: write # npm provenance
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: rene/npm/package-lock.json
+          registry-url: "https://registry.npmjs.org"
+      - run: npm ci
+      - name: Download all platform binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect .node files into the package root
+        run: find ../../artifacts -name '*.node' -exec cp {} . \;
+      - name: Sync per-platform package versions
+        run: npx napi version
+      - name: Create + publish per-platform packages, wire optionalDependencies
+        run: npx napi prepublish -t npm --skip-gh-release ${{ inputs.dry_run && '--dry-run' || '' }}
+      - name: Publish the main package
+        run: >-
+          npm publish --access public --provenance
+          --tag ${{ inputs.npm_dist_tag }}
+          ${{ inputs.dry_run && '--dry-run' || '' }}
+      - name: Tag the commit and create the GitHub release
+        if: ${{ !inputs.dry_run }}
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "${{ inputs.tag }}"
+          --target "${{ github.sha }}"
+          --title "${{ inputs.tag }}"
+          --generate-notes
+          ${{ contains(inputs.tag, '-') && '--prerelease' || '' }}
