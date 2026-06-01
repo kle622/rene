@@ -143,8 +143,10 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Collect .node files into the package root
-        run: find ../../artifacts -name '*.node' -exec cp {} . \;
+      - name: Distribute platform binaries into the per-platform packages
+        # Copies each downloaded rene-tui.<triple>.node into its npm/<triple>/
+        # dir, which is where `napi prepublish` reads them from.
+        run: npx napi artifacts --dir ../../artifacts
       - name: Sync per-platform package versions
         run: npx napi version
       - name: Create + publish per-platform packages, wire optionalDependencies
