@@ -39,6 +39,11 @@ jobs:
           cargo clippy --workspace -- -D warnings
       - run: npm ci
       - run: npm run build
+      # The integration test drives the harness terminal emulator, which needs
+      # string-width; install harness deps (skip the optional ink/node-pty).
+      - name: Install harness deps
+        working-directory: rene/harness
+        run: npm ci --omit=optional
       - run: npm test
 
   # --- Build the native addon for every published platform ---------------------
@@ -53,9 +58,6 @@ jobs:
             target: aarch64-apple-darwin
           - host: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-          - host: ubuntu-latest
-            target: aarch64-unknown-linux-gnu
-            zig: true
           - host: windows-latest
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.settings.host }}
@@ -69,9 +71,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.settings.target }}
-      # zig is the cross-linker for the aarch64 Linux target.
-      - uses: mlugg/setup-zig@v1
-        if: ${{ matrix.settings.zig }}
       - run: npm ci
       - name: Build native addon
         run: >-
@@ -79,7 +78,6 @@ jobs:
           --cargo-cwd ../crates/rene-node
           --js binding.cjs --dts binding.d.ts
           --target ${{ matrix.settings.target }}
-          ${{ matrix.settings.zig && '--zig' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: bindings-${{ matrix.settings.target }}

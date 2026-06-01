@@ -17,7 +17,7 @@ import { render, Box, Text, useInput } from "rene-tui";
 npm install rene-tui react
 ```
 
-`react` is a peer dependency (`>=18`). Rene ships a small native core as a prebuilt binary; npm installs the one matching your platform automatically (macOS x64/arm64, Linux x64/arm64, Windows x64).
+`react` is a peer dependency (`>=18`). Rene ships a small native core as a prebuilt binary; npm installs the one matching your platform automatically (macOS x64/arm64, Linux x64, Windows x64).
 
 ## Why
 
