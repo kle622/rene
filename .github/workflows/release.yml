@@ -3,16 +3,12 @@ name: Release
 # Manually-triggered, end-to-end release: test -> build every platform ->
 # publish to npm (per-platform packages + main) -> tag + GitHub release.
 #
-# Before running: bump the version in rene/npm/package.json and commit it, then
-# dispatch this workflow with the matching tag (e.g. v0.1.0). The workflow fails
-# fast if the tag does not match package.json, so the repo and npm stay in sync.
+# The release tag is derived from rene/npm/package.json (v<version>), so the only
+# step to cut a release is: bump the version in package.json, commit/push, then
+# run this workflow. It fails fast if that tag already exists.
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Release tag (must match rene/npm/package.json version, e.g. v0.1.0)"
-        required: true
-        type: string
       npm_dist_tag:
         description: "npm dist-tag to publish under"
         required: false
@@ -29,36 +25,39 @@ defaults:
     working-directory: rene/npm
 
 concurrency:
-  group: release-${{ inputs.tag }}
+  group: release
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  # --- Validate the tag matches package.json before doing any work ------------
-  validate:
+  # --- Derive the release tag from package.json (v<version>) ------------------
+  prepare:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-tags: true
       - id: check
-        name: Tag matches package.json version
+        name: Resolve tag from package.json
         run: |
-          tag="${{ inputs.tag }}"
-          version="${tag#v}"
-          pkg="$(npm pkg get version | tr -d '"')"
-          echo "tag=$tag  version=$version  package.json=$pkg"
-          if [ "$version" != "$pkg" ]; then
-            echo "::error::Tag '$tag' does not match rene/npm/package.json version '$pkg'. Bump package.json and commit first."
+          version="$(npm pkg get version | tr -d '"')"
+          tag="v$version"
+          echo "package.json version=$version  ->  tag=$tag"
+          if git rev-parse "$tag" >/dev/null 2>&1; then
+            echo "::error::Tag '$tag' already exists. Bump the version in rene/npm/package.json and commit before releasing."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   # --- Lint + tests (Rust core + Ink-layer JS) --------------------------------
   test:
-    needs: validate
+    needs: prepare
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -84,7 +83,7 @@ jobs:
 
   # --- Build the native addon for every published platform --------------------
   build:
-    needs: validate
+    needs: prepare
     strategy:
       fail-fast: true
       matrix:
@@ -123,7 +122,7 @@ jobs:
 
   # --- Publish to npm, then tag + create the GitHub release -------------------
   publish:
-    needs: [validate, test, build]
+    needs: [prepare, test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the git tag + GitHub release
@@ -161,8 +160,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          gh release create "${{ inputs.tag }}"
+          gh release create "${{ needs.prepare.outputs.tag }}"
           --target "${{ github.sha }}"
-          --title "${{ inputs.tag }}"
+          --title "${{ needs.prepare.outputs.tag }}"
           --generate-notes
-          ${{ contains(inputs.tag, '-') && '--prerelease' || '' }}
+          ${{ contains(needs.prepare.outputs.tag, '-') && '--prerelease' || '' }}
